@@ -469,7 +469,7 @@
         <div class="tile"><div class="k">Antigel</div><div id="vCoolant" class="v">- °C</div></div>
         <div class="tile"><div class="k">Baterie</div><div id="vVolt" class="v">- V</div></div>
         <div class="tile"><div class="k">STFT / LTFT</div><div id="vTrims" class="v sm">- / - %</div></div>
-        <div class="tile"><div class="k">Temp TCM (F405)</div><div id="vTcmTemp" class="v sm">- °C</div></div>
+        <div class="tile"><div class="k">Temp Ulei Cutie</div><div id="vTcmTemp" class="v sm">- °C</div></div>
         <div class="tile"><div class="k">Viteză ELM</div><div id="vRate" class="v sm">- Hz</div></div>
       </div>
 
@@ -1100,10 +1100,16 @@
         if (compact === "06A5") return "7E8 10 13 46 A5 0B 24 00 01 \r7E8 21 00 00 FF FF A5 0C 24 \r7E8 22 00 00 00 00 FF FF 55";
       }
       if (this.header === "7E1") {
-        if (compact === "223807") return `7E9 04 62 38 07 ${hex2(st.gear)}`;
+        if (compact === "223801") return `7E9 04 62 38 01 ${hex2(st.gear)}`;
+        if (compact === "223802") return "7E9 04 62 38 02 00";
+        if (compact === "223804") return "7E9 04 62 38 04 00";
+        if (compact === "223805") return "7E9 04 62 38 05 00";
+        if (compact === "223806") return "7E9 04 62 38 06 00";
+        if (compact === "223807") return `7E9 04 62 38 07 00`;
         if (compact === "223808") return `7E9 04 62 38 08 ${hex2(st.selector)}`;
-        if (compact === "22F405") return `7E9 04 62 F4 05 ${hex2(st.tcmTemp + 40)}`;
-        if (compact === "222104") return "7E9 04 62 21 04 64";
+        if (compact === "22F405") return `7E9 04 62 F4 05 ${hex2(st.coolant + 40)}`;
+        if (compact === "222104") return `7E9 04 62 21 04 ${hex2(st.tcmTemp + 40)}`;
+        if (compact === "222105") return "7E9 04 62 21 05 01";
         if (compact === "22F40C") {
           return `7E9 05 62 F4 0C ${hex2((st.rpm >> 8) & 0xFF)} ${hex2(st.rpm & 0xFF)}`;
         }
@@ -1199,8 +1205,8 @@
         hzLast: 0,
         pidStats: {},
         desyncSamples: [],
-        tcmRawSamples: { selectorHexes: [], gearHexes: [], lastRaw: {} },
-        tcmDidProbe: { obdBitmaps: {}, positiveDids: [] },
+        tcmRawSamples: { selectorHexes: [], gearHexes: [], atfFirstHex: null, atfMaxHex: null, didHexes: {}, movingSnapshots: [], lastRaw: {} },
+        tcmDidProbe: { positiveDids: [] },
         endScanRaw: {},
         logTail: []
       };
@@ -1375,22 +1381,14 @@
             }
           }
 
-          // Slow TCM Loop (7E1): every 12s (or every 4 cycles in fastTest)
+          // Slow TCM Loop (7E1): every 8s (or every 4 cycles in fastTest)
           const nowMs = Date.now();
-          const tcmDue = this.transport.fastTest ? (cycle % 4 === 0) : (nowMs - lastTcmMs >= 12000);
+          const tcmDue = this.transport.fastTest ? (cycle % 4 === 0) : (nowMs - lastTcmMs >= 8000);
           if (this.running && !this.pausedDisconnected && tcmDue) {
             lastTcmMs = nowMs;
             await this.transport.send("ATSH 7E1", 1500);
             await this.transport.send("ATCRA 7E9", 1500);
 
-            const gRes = await sendValidated(this.transport, "22 38 07", 0x62, p => validateUds22(0x38, 0x07, p), this.debug);
-            this.debug.tcmRawSamples.lastRaw.gear = gRes.raw;
-            if (gRes.payload[0] === 0x62 && gRes.payload.length >= 4) {
-              const gHex = gRes.payload[3].toString(16).toUpperCase().padStart(2, "0");
-              if (!this.debug.tcmRawSamples.gearHexes.includes(gHex)) this.debug.tcmRawSamples.gearHexes.push(gHex);
-              this.live.gear = gRes.payload[3];
-              if (this.live.gear > 0) this.stats.gearsUsed.add(this.live.gear);
-            }
             const sRes = await sendValidated(this.transport, "22 38 08", 0x62, p => validateUds22(0x38, 0x08, p), this.debug);
             this.debug.tcmRawSamples.lastRaw.selector = sRes.raw;
             if (sRes.payload[0] === 0x62 && sRes.payload.length >= 4) {
@@ -1400,17 +1398,58 @@
               this.live.selector = SELECTOR_MAP[b] || ("0x" + sHex);
               this.stats.selectorsUsed.add(this.live.selector);
             }
-            const tRes = await sendValidated(this.transport, "22 F4 05", 0x62, p => validateUds22(0xF4, 0x05, p), this.debug);
-            this.debug.tcmRawSamples.lastRaw.temp = tRes.raw;
+
+            const tRes = await sendValidated(this.transport, "22 21 04", 0x62, p => validateUds22(0x21, 0x04, p), this.debug);
+            this.debug.tcmRawSamples.lastRaw.atf = tRes.raw;
             if (tRes.payload[0] === 0x62 && tRes.payload.length >= 4) {
-              const tc = tRes.payload[3] - 40;
+              const rawByte = tRes.payload[3];
+              const rawHex = rawByte.toString(16).toUpperCase().padStart(2, "0");
+              if (this.debug.tcmRawSamples.atfFirstHex == null) this.debug.tcmRawSamples.atfFirstHex = rawHex;
+              if (this.debug.tcmRawSamples.atfMaxHex == null || rawByte > parseInt(this.debug.tcmRawSamples.atfMaxHex, 16)) {
+                this.debug.tcmRawSamples.atfMaxHex = rawHex;
+              }
+              const tc = rawByte - 40;
               this.live.tcmTempC = tc;
               if (this.stats.tcmTempMax == null || tc > this.stats.tcmTempMax) this.stats.tcmTempMax = tc;
+            }
+            cmdCount += 2;
+
+            // ponytail: Temporary 6-DID 3801..3807 capture in motion/gear until next real drive pinpoints engaged gear T1-T8 and Sport mode S
+            if (this.live.speedKmh > 3 || (this.live.selector !== "P" && this.live.selector !== "N") || !this.debug.tcmRawSamples.movingSnapshots.length) {
+              const snap = { spd: this.live.speedKmh, rpm: this.live.rpm, sel: this.live.selector };
+              const didValues = {};
+              for (const did of ["3801", "3802", "3804", "3805", "3806", "3807"]) {
+                const hi = parseInt(did.slice(0, 2), 16);
+                const lo = parseInt(did.slice(2, 4), 16);
+                const dRes = await sendValidated(this.transport, `22 ${did.slice(0, 2)} ${did.slice(2, 4)}`, 0x62, p => validateUds22(hi, lo, p), this.debug);
+                cmdCount++;
+                if (dRes.payload[0] === 0x62 && dRes.payload.length >= 4) {
+                  const b = dRes.payload[3];
+                  const dHex = b.toString(16).toUpperCase().padStart(2, "0");
+                  if (!this.debug.tcmRawSamples.didHexes[did]) this.debug.tcmRawSamples.didHexes[did] = [];
+                  if (!this.debug.tcmRawSamples.didHexes[did].includes(dHex)) this.debug.tcmRawSamples.didHexes[did].push(dHex);
+                  didValues[did] = b;
+                  snap[`d${did}`] = dHex;
+                }
+              }
+              let gearByte = 0;
+              for (const did of ["3801", "3802", "3804", "3805", "3806"]) {
+                const v = didValues[did];
+                if (v != null && v >= 1 && v <= 8) { gearByte = v; break; }
+              }
+              this.live.gear = gearByte;
+              const gHex = gearByte.toString(16).toUpperCase().padStart(2, "0");
+              if (!this.debug.tcmRawSamples.gearHexes.includes(gHex)) this.debug.tcmRawSamples.gearHexes.push(gHex);
+              if (gearByte > 0) this.stats.gearsUsed.add(gearByte);
+
+              const snaps = this.debug.tcmRawSamples.movingSnapshots;
+              const prev = snaps[snaps.length - 1];
+              const changed = !prev || prev.sel !== snap.sel || ["d3801", "d3802", "d3804", "d3805", "d3806", "d3807"].some(k => prev[k] !== snap[k]);
+              if (changed && snaps.length < 16) snaps.push(snap);
             }
 
             await this.transport.send("ATSH 7E0", 1500);
             await this.transport.send("ATCRA 7E8", 1500);
-            cmdCount += 3;
           }
 
           // Integrate metrics
@@ -1534,9 +1573,9 @@
           const toHexSpaced = arr => arr.map(b => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
           for (const u of endScan.engine.uds.slice(0, 5)) {
             const b1 = u.code.slice(0, 2), b2 = u.code.slice(2, 4), b3 = u.code.slice(4, 6);
-            const r6 = await this.transport.send(`19 06 ${b1} ${b2} ${b3} FF`, 3500);
+            const r6 = await this.transport.send(`19 06 ${b1} ${b2} ${b3} FF`, 1500);
             this.debug.endScanRaw[`e1906_${u.code}`] = r6;
-            const r4 = await this.transport.send(`19 04 ${b1} ${b2} ${b3} FF`, 3500);
+            const r4 = await this.transport.send(`19 04 ${b1} ${b2} ${b3} FF`, 1500);
             this.debug.endScanRaw[`e1904_${u.code}`] = r4;
             endScan.ecuMemory.dtcContext[u.code] = {
               status: u.status,
@@ -1562,30 +1601,11 @@
           this.debug.endScanRaw.tcm190209 = tUdsRaw;
           endScan.tcm.uds = parseUdsDtcs(extractIsoTpPayload(tUdsRaw, 0x59));
 
-          // ponytail: Temporary read-only TCM DID discovery on 7E1 until the Aisin 09S ATF oil temp DID is confirmed on a warm drive and wired directly into live polling
-          for (const bCmd of ["0120", "0140", "0160", "0180", "01A0"]) {
-            const bRaw = await this.transport.send(bCmd, 1500);
-            if (isNoData(bRaw)) break;
-            const bp = extractIsoTpPayload(bRaw, 0x41);
-            if (bp.length >= 6 && bp[0] === 0x41) {
-              this.debug.tcmDidProbe.obdBitmaps[bCmd] = bRaw;
-              if ((bp[5] & 0x01) === 0) break;
-            } else {
-              break;
-            }
-          }
-
-          const probeDids = [
-            "3801", "3802", "3803", "3804", "3805", "3806", "3809", "380B",
-            "380C", "380D", "380E", "380F", "3810", "3811", "3812", "3813",
-            "2104", "1006", "1007", "1009", "100A", "100C", "1108", "11B2",
-            "11B6", "1E10", "1E11", "1E13", "1E15", "1E18", "1E20", "1E2A",
-            "1E2F", "2001", "2002", "2005", "2011"
-          ];
-          for (const did of probeDids) {
+          // Fast 8-DID read-only check on 2100..2108 block (companion block to 22 21 04 ATF temp)
+          for (const did of ["2100", "2101", "2102", "2103", "2105", "2106", "2107", "2108"]) {
             const hi = parseInt(did.slice(0, 2), 16);
             const lo = parseInt(did.slice(2, 4), 16);
-            const pRaw = await this.transport.send(`22 ${did.slice(0, 2)} ${did.slice(2, 4)}`, 1500);
+            const pRaw = await this.transport.send(`22 ${did.slice(0, 2)} ${did.slice(2, 4)}`, 1200);
             if (isNoData(pRaw)) continue;
             const pp = extractIsoTpPayload(pRaw, 0x62);
             if (pp.length >= 4 && pp[0] === 0x62 && pp[1] === hi && pp[2] === lo) {
@@ -2133,7 +2153,7 @@
 
     $("repTcmGrid").innerHTML = [
       ["Erori Cutie (OBD + UDS)", (t.confirmed.length + t.pending.length + t.uds.length) === 0 ? "0 erori" : [...t.confirmed, ...t.pending, ...t.uds.map(u => u.code)].join(", ")],
-      ["Temp. TCM (F405 — antigel)", s.tcmTempMax != null ? `${s.tcmTempMax} °C` : "N/A"],
+      ["Temp. Ulei Cutie (ATF)", s.tcmTempMax != null ? `${s.tcmTempMax} °C` : "N/A"],
       ["Trepte folosite", s.gearsUsed.length ? s.gearsUsed.map(g => `T${g}`).join(", ") : "Doar P/N"],
       ["Poziții selector", (s.selectorsUsed && s.selectorsUsed.length) ? s.selectorsUsed.join(", ") : "N/A"]
     ].map(([k, v]) => `<div class="tile"><div class="k">${esc(k)}</div><div class="v sm">${esc(v)}</div></div>`).join("");
@@ -2225,7 +2245,7 @@
           row("Erori cutie automată (OBD + UDS)", tcmErrs.length ? tcmErrs.join(", ") : "0 erori", tcmErrCls, tcmErrCls === "bad" ? "Alertă" : (tcmErrCls === "warn" ? "Atenție" : "Normal"), "Arată dacă calculatorul cutiei Aisin 09S a înregistrat probleme hidraulice, de senzori sau de comunicare. Normal: 0 erori."),
           row("Poziții selector folosite", (s.selectorsUsed && s.selectorsUsed.length) ? s.selectorsUsed.join(", ") : "N/A", "", "Info", "Pozițiile manetei selectate pe parcursul drumului (P = Parcare, R = Marșarier, N = Neutru, D = Drive, M = Manual +/-)."),
           row("Trepte de viteză folosite", (s.gearsUsed && s.gearsUsed.length) ? s.gearsUsed.map(g => `T${g}`).join(", ") : "Doar P/N sau 0 km/h", "", "Info", "Treptele reale (T1–T8) cuplate de cutia automată în mers."),
-          row("Temperatură TCM (DID F405)", s.tcmTempMax != null ? `${s.tcmTempMax} °C` : "N/A", tcmTempCls, tcmTempCls === "bad" ? "Alertă" : (tcmTempCls === "warn" ? "Atenție" : (tcmTempCls ? "Normal" : "Info")), "Temperatura raportată de modulul cutiei (momentan oglindește antigelul; senzorul dedicat de ulei ATF se verifică automat la final).")
+          row("Temperatură ulei cutie Aisin (ATF)", s.tcmTempMax != null ? `${s.tcmTempMax} °C` : "N/A", tcmTempCls, tcmTempCls === "bad" ? "Alertă" : (tcmTempCls === "warn" ? "Atenție" : (tcmTempCls ? "Normal" : "Info")), "Temperatura reală a uleiului din cutia automată Aisin (senzor 22 21 04). Normal la drum cald: 65–95°C; peste 110°C necesită atenție.")
         ]
       },
       {
@@ -2429,7 +2449,10 @@
       assert((trip.debug.endScanRaw.engine190209 || "").includes("59 02"), "debug.endScanRaw.engine190209 missing 59 02");
       assert(trip.debug.tcmRawSamples.selectorHexes.length >= 2, "debug.tcmRawSamples.selectorHexes should have >= 2");
       assert(trip.debug.tcmRawSamples.gearHexes.length >= 2, "debug.tcmRawSamples.gearHexes should have >= 2");
-      assert(trip.debug.tcmDidProbe.positiveDids.some(d => d.did === "2104"), "tcmDidProbe missing 2104");
+      assert(trip.debug.tcmRawSamples.atfFirstHex != null, "tcmRawSamples.atfFirstHex missing");
+      assert(trip.debug.tcmRawSamples.movingSnapshots.length >= 2, "tcmRawSamples.movingSnapshots should have >= 2");
+      assert(trip.stats.tcmTempMax > 50, "tcmTempMax should be > 50");
+      assert(trip.debug.tcmDidProbe.positiveDids.some(d => d.did === "2105"), "tcmDidProbe missing 2105");
       assert(trip.endScan.ecuMemory?.warmupsSinceClear === 42, "ecuMemory.warmupsSinceClear failed");
       assert(trip.endScan.ecuMemory?.distSinceClearKm === 1500, "ecuMemory.distSinceClearKm failed");
       assert((trip.endScan.ecuMemory?.dtcContext?.["002EB2"]?.extHex || "").includes("59 06"), "ecuMemory dtcContext 002EB2 missing 59 06");
