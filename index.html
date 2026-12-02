@@ -613,12 +613,28 @@
     return candidates[0];
   }
 
+  function decodeReadiness0101(bytes) {
+    if (!bytes || bytes.length < 6 || bytes[0] !== 0x41 || bytes[1] !== 0x01) return null;
+    const b = bytes[3], c = bytes[4], d = bytes[5];
+    const mon = (sup, inc) => sup ? (inc ? "INC" : "OK") : null;
+    return {
+      misfire: mon(b & 0x01, b & 0x10),
+      fuel: mon(b & 0x02, b & 0x20),
+      comp: mon(b & 0x04, b & 0x40),
+      cat: mon(c & 0x01, d & 0x01),
+      evap: mon(c & 0x04, d & 0x04),
+      o2: mon(c & 0x20, d & 0x20),
+      o2Heater: mon(c & 0x40, d & 0x40),
+      egrVvt: mon(c & 0x80, d & 0x80)
+    };
+  }
+
   function decodeMode01(pidHex, bytes) {
     const pid = parseInt(pidHex.slice(2), 16);
     if (!bytes || bytes.length < 3 || bytes[0] !== 0x41 || bytes[1] !== pid) return null;
     const a = bytes[2], b = bytes[3] ?? 0;
     switch (pidHex.toUpperCase()) {
-      case "0101": return { milOn: (a & 0x80) !== 0, dtcCount: a & 0x7F };
+      case "0101": return { milOn: (a & 0x80) !== 0, dtcCount: a & 0x7F, readiness: decodeReadiness0101(bytes) };
       case "0104": return +((a * 100) / 255).toFixed(1);
       case "0105": return a - 40;
       case "0106": return +(((a - 128) * 100) / 128).toFixed(1);
@@ -629,6 +645,9 @@
       case "010E": return +(a / 2 - 64).toFixed(1); // Timing deg
       case "010F": return a - 40; // IAT °C
       case "0111": return +((a * 100) / 255).toFixed(1); // Throttle %
+      case "0121": return 256 * a + b; // km with MIL on
+      case "0130": return a; // warm-ups since DTCs cleared
+      case "0131": return 256 * a + b; // km since DTCs cleared
       case "0133": return a; // Baro kPa
       case "0142": return +((256 * a + b) / 1000).toFixed(2); // V
       default: return null;
@@ -936,10 +955,16 @@
         if (compact === "0111") return `7E8 03 41 11 ${hex2(Math.round(st.throttle * 2.55))}`;
         if (compact === "0133") return "7E8 03 41 33 65"; // 101 kPa
         if (compact === "0142") return "7E8 04 41 42 38 A4"; // 14.50V
+        if (compact === "0121") return "7E8 04 41 21 00 00";
+        if (compact === "0130") return "7E8 03 41 30 2A"; // 42 warm-ups
+        if (compact === "0131") return "7E8 04 41 31 05 DC"; // 1500 km
+        if (compact === "020200") return "7E8 04 42 02 00 00";
         if (compact === "03") return "7E8 02 43 00";
         if (compact === "07") return "7E8 04 47 01 04 56";
         if (compact === "0A") return "7E8 02 4A 00";
         if (compact === "190209") return "7E8 03 7F 19 78 \r7E8 07 59 02 FF 00 2E B2 65";
+        if (compact === "1906002EB2FF") return "7E8 10 0C 59 06 00 2E B2 65 \r7E8 21 01 04 02 01 00 00 55";
+        if (compact === "1904002EB2FF") return "7E8 10 0C 59 04 00 2E B2 65 \r7E8 21 01 01 04 20 00 00 55";
         if (compact === "06A2") return "7E8 10 13 46 A2 0B 24 00 02 \r7E8 21 00 00 FF FF A2 0C 24 \r7E8 22 00 01 00 00 FF FF 55";
         if (compact === "06A3") return "7E8 10 13 46 A3 0B 24 00 01 \r7E8 21 00 00 FF FF A3 0C 24 \r7E8 22 00 00 00 00 FF FF 55";
         if (compact === "06A4") return "7E8 10 13 46 A4 0B 24 00 02 \r7E8 21 00 00 FF FF A4 0C 24 \r7E8 22 00 01 00 00 FF FF 55";
@@ -1335,7 +1360,8 @@
       const endScan = {
         milOn: false,
         engine: { confirmed: [], pending: [], permanent: [], uds: [], misfires: {} },
-        tcm: { confirmed: [], pending: [], uds: [] }
+        tcm: { confirmed: [], pending: [], uds: [] },
+        ecuMemory: { readiness: null, distMilKm: null, warmupsSinceClear: null, distSinceClearKm: null, dtcContext: {} }
       };
 
       try {
@@ -1347,7 +1373,10 @@
           const m01Res = await sendValidated(this.transport, "0101", 0x41, p => validateMode01("0101", p), this.debug);
           this.debug.endScanRaw["0101"] = m01Res.raw;
           const m01 = decodeMode01("0101", m01Res.payload);
-          if (m01) endScan.milOn = m01.milOn;
+          if (m01) {
+            endScan.milOn = m01.milOn;
+            endScan.ecuMemory.readiness = m01.readiness;
+          }
 
           for (const [key, cmd, svc] of [["confirmed", "03", 0x43], ["pending", "07", 0x47], ["permanent", "0A", 0x4A]]) {
             const raw = await this.transport.send(cmd, 3000);
@@ -1363,6 +1392,32 @@
             this.debug.endScanRaw[`m${cmd}`] = raw;
             const parsed = parseMode06Misfire(extractIsoTpPayload(raw, 0x46));
             if (parsed) endScan.engine.misfires[cyl] = parsed;
+          }
+
+          // Background ECU memory counters & per-DTC UDS Freeze Frame / Extended Data (read-only)
+          for (const [pid, field] of [["0121", "distMilKm"], ["0130", "warmupsSinceClear"], ["0131", "distSinceClearKm"]]) {
+            const cRes = await sendValidated(this.transport, pid, 0x41, p => validateMode01(pid, p), this.debug);
+            if (!isNoData(cRes.raw)) this.debug.endScanRaw[pid] = cRes.raw;
+            const cVal = decodeMode01(pid, cRes.payload);
+            if (typeof cVal === "number") endScan.ecuMemory[field] = cVal;
+          }
+
+          const toHexSpaced = arr => arr.map(b => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
+          for (const u of endScan.engine.uds.slice(0, 5)) {
+            const b1 = u.code.slice(0, 2), b2 = u.code.slice(2, 4), b3 = u.code.slice(4, 6);
+            const r6 = await this.transport.send(`19 06 ${b1} ${b2} ${b3} FF`, 3500);
+            this.debug.endScanRaw[`e1906_${u.code}`] = r6;
+            const r4 = await this.transport.send(`19 04 ${b1} ${b2} ${b3} FF`, 3500);
+            this.debug.endScanRaw[`e1904_${u.code}`] = r4;
+            endScan.ecuMemory.dtcContext[u.code] = {
+              status: u.status,
+              extHex: toHexSpaced(extractIsoTpPayload(r6, 0x59)),
+              snapHex: toHexSpaced(extractIsoTpPayload(r4, 0x59))
+            };
+          }
+
+          if (endScan.engine.confirmed.length || endScan.engine.pending.length) {
+            this.debug.endScanRaw["020200"] = await this.transport.send("020200", 2500);
           }
 
           this.log("Scanare finală Cutie Aisin (7E1)...");
@@ -1490,7 +1545,12 @@
       add("ALERT", "Motor", `Eroare activă motor (Check Engine)`, list || "MIL aprins în ECU");
     }
     if (e.pending.length) {
-      const list = e.pending.map(c => `${c} — ${describeDtc(c)}`).join("; ");
+      const pastOther = historyTrips.filter(h => h.id !== trip.id);
+      const list = e.pending.map(c => {
+        const prevCount = pastOther.filter(h => (h.endScan?.engine?.pending || []).includes(c)).length;
+        const recNote = prevCount >= 2 ? ` (recurent: văzut pe ${prevCount + 1} curse)` : "";
+        return `${c} — ${describeDtc(c)}${recNote}`;
+      }).join("; ");
       add("WARN", "Motor", `Eroare ascunsă (Pending) înainte de bec în bord`, list);
     }
     if (e.uds.length && !e.confirmed.length && !e.pending.length) {
@@ -1507,17 +1567,60 @@
       add("WARN", "Cutie", `Eroare pending în cutia Aisin`, t.pending.map(c => `${c} (${describeDtc(c)})`).join("; "));
     }
 
-    // 3. Mode 06 Misfires (1-5 normal cold-start counts without alarming)
+    // 3. Mode 06 Misfires (absolute thresholds + sudden jump vs avg10 + single-cylinder outlier)
     const cylKeys = ["cyl1", "cyl2", "cyl3", "cyl4"];
     let totalCurrentMisfires = 0;
+    const cylFindingIdx = {};
     for (let i = 0; i < cylKeys.length; i++) {
       const m = e.misfires[cylKeys[i]];
       if (!m) continue;
       totalCurrentMisfires += m.current;
       if (m.current >= 15 || m.avg10 >= 12) {
+        cylFindingIdx[i] = findings.length;
         add("ALERT", "Motor", `Rată mare de misfire pe Cilindrul ${i + 1}`, `Curent: ${m.current}, medie 10 cicluri: ${m.avg10}. Verifică bujia/bobina.`);
       } else if (m.current >= 6 || m.avg10 >= 6) {
+        cylFindingIdx[i] = findings.length;
         add("WARN", "Motor", `Misfire-uri ușor crescute pe Cilindrul ${i + 1}`, `Curent: ${m.current}, medie 10 cicluri: ${m.avg10}.`);
+      }
+    }
+    const presentCyls = cylKeys.map((k, idx) => ({ idx, m: e.misfires[k] })).filter(x => !!x.m);
+    for (const { idx, m } of presentCyls) {
+      if (m.current >= 8 && m.current >= m.avg10 * 2 + 4) {
+        const sev = m.current >= 15 ? "ALERT" : "WARN";
+        const entry = {
+          severity: sev,
+          area: "Motor",
+          title: `Salt brusc de misfire pe Cilindrul ${idx + 1}`,
+          detail: `Curent: ${m.current} față de media ECU pe 10 drumuri (${m.avg10}) — posibil început de problemă la bobină/bujie.`
+        };
+        if (cylFindingIdx[idx] != null) {
+          findings[cylFindingIdx[idx]] = entry;
+        } else {
+          cylFindingIdx[idx] = findings.length;
+          findings.push(entry);
+        }
+      } else if (cylFindingIdx[idx] == null && presentCyls.length >= 2) {
+        const others = presentCyls.filter(x => x.idx !== idx);
+        const othersCurAvg = others.reduce((a, x) => a + x.m.current, 0) / others.length;
+        const othersAvg10 = others.reduce((a, x) => a + x.m.avg10, 0) / others.length;
+        if ((m.current >= 5 && m.current >= othersCurAvg * 3 + 3) || (m.avg10 >= 5 && m.avg10 >= othersAvg10 * 3 + 3)) {
+          cylFindingIdx[idx] = findings.length;
+          add(
+            "WARN",
+            "Motor",
+            `Cilindrul ${idx + 1} are rateuri izolate față de ceilalți 3`,
+            `Cil.${idx + 1}: ${m.current} (med10: ${m.avg10}) vs media celorlalți 3: ${othersCurAvg.toFixed(1)} (med10: ${othersAvg10.toFixed(1)}).`
+          );
+        }
+      }
+    }
+
+    // 3b. Recent DTC Clear + Incomplete Readiness Monitors
+    const mem = trip.endScan.ecuMemory;
+    if (mem && mem.distSinceClearKm != null && mem.distSinceClearKm < 50 && mem.readiness) {
+      const incMons = Object.entries(mem.readiness).filter(([, v]) => v === "INC").map(([k]) => k);
+      if (incMons.length) {
+        add("WARN", "Motor", `Erori șterse recent (${mem.distSinceClearKm} km)`, `Monitoare interne încă nefinalizate: ${incMons.join(", ")}.`);
       }
     }
 
@@ -2166,12 +2269,13 @@
       assert(pend.length === 1 && pend[0] === "P0456", "Pending P0456 parse failed");
       assert(describeDtc("P0456").toUpperCase().includes("EVAP"), "describeDtc P0456 missing EVAP");
 
-      // 4. Desync validator & BLE UUID / selector calibrations
+      // 4. Desync validator & BLE UUID / selector / readiness calibrations
       assert(validateMode01("010D", [0x41, 0x0C, 0x15, 0xAE]) === false, "Desync validator failed to reject");
       assert(validateMode01("010D", [0x41, 0x0D, 0x00]) === true, "Desync validator rejected valid 010D");
       assert(shortUuid("fff0") === "fff0", "shortUuid short input failed");
       assert(shortUuid("0000fff0-0000-1000-8000-00805f9b34fb") === "fff0", "shortUuid 128-bit input failed");
       assert(SELECTOR_MAP[0x0E] === "M", "SELECTOR_MAP[0x0E] should be M");
+      assert(decodeMode01("0101", [0x41, 0x01, 0x00, 0x07, 0xE5, 0x00]).readiness.evap === "OK", "0101 EVAP readiness parse failed");
 
       // 5. Full end-to-end fast simulated trip + DB roundtrip + UI report + OLED toggle
       const sim = new SimElmTransport({ fastTest: true });
@@ -2191,6 +2295,22 @@
       assert(trip.debug.tcmRawSamples.selectorHexes.length >= 2, "debug.tcmRawSamples.selectorHexes should have >= 2");
       assert(trip.debug.tcmRawSamples.gearHexes.length >= 2, "debug.tcmRawSamples.gearHexes should have >= 2");
       assert(trip.debug.tcmDidProbe.positiveDids.some(d => d.did === "2104"), "tcmDidProbe missing 2104");
+      assert(trip.endScan.ecuMemory?.warmupsSinceClear === 42, "ecuMemory.warmupsSinceClear failed");
+      assert(trip.endScan.ecuMemory?.distSinceClearKm === 1500, "ecuMemory.distSinceClearKm failed");
+      assert((trip.endScan.ecuMemory?.dtcContext?.["002EB2"]?.extHex || "").includes("59 06"), "ecuMemory dtcContext 002EB2 missing 59 06");
+
+      // Misfire spike + recurring pending assertions (without mutating trip)
+      const spikeTrip = JSON.parse(JSON.stringify(trip));
+      spikeTrip.endScan.engine.misfires = {
+        cyl1: { current: 0, avg10: 1 },
+        cyl2: { current: 0, avg10: 1 },
+        cyl3: { current: 11, avg10: 1 },
+        cyl4: { current: 0, avg10: 1 }
+      };
+      const spikeRes = analyzeTrip(spikeTrip, []);
+      assert(spikeRes.findings.some(f => f.title.includes("Cilindrul 3") && f.title.includes("Salt brusc")), "Misfire spike rule failed");
+      const recRes = analyzeTrip(trip, [{ id: "h1", endScan: trip.endScan }, { id: "h2", endScan: trip.endScan }]);
+      assert(recRes.findings.some(f => f.detail.includes("recurent")), "Recurring pending DTC annotation failed");
 
       await saveTrip(trip);
       const loaded = await loadTrips();
