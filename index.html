@@ -257,6 +257,40 @@
   }
   .autotest-pass { background: var(--ok-bg); border-color: var(--ok-bd); color: #86efac; }
   .autotest-fail { background: var(--bad-bg); border-color: var(--bad-bd); color: #fca5a5; }
+  .spec-group { margin-top: 12px; }
+  .spec-group:first-child { margin-top: 0; }
+  .spec-group-title {
+    font-size: 0.84rem;
+    font-weight: 700;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 6px;
+  }
+  .spec-row {
+    background: var(--tile);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px;
+    margin-bottom: 8px;
+  }
+  .spec-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .spec-name { font-weight: 700; font-size: 0.9rem; }
+  .spec-val {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 700;
+    font-size: 0.9rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .spec-help { color: var(--muted); font-size: 0.8rem; margin-top: 4px; line-height: 1.38; }
 </style>
 </head>
 <body>
@@ -306,7 +340,7 @@
         <div class="tile"><div class="k">Antigel</div><div id="vCoolant" class="v">- °C</div></div>
         <div class="tile"><div class="k">Baterie</div><div id="vVolt" class="v">- V</div></div>
         <div class="tile"><div class="k">STFT / LTFT</div><div id="vTrims" class="v sm">- / - %</div></div>
-        <div class="tile"><div class="k">Temp Cutie (F405)</div><div id="vTcmTemp" class="v sm">- °C</div></div>
+        <div class="tile"><div class="k">Temp TCM (F405)</div><div id="vTcmTemp" class="v sm">- °C</div></div>
         <div class="tile"><div class="k">Viteză ELM</div><div id="vRate" class="v sm">- Hz</div></div>
       </div>
 
@@ -349,6 +383,12 @@
       <div id="repTrendsCard" class="card hidden">
         <h2>Tendințe față de cursele anterioare</h2>
         <div id="repTrendsList"></div>
+      </div>
+
+      <div class="card">
+        <h2>Toate Valorile & Specificațiile Cursei (pe înțeles)</h2>
+        <div class="muted" style="margin-bottom:10px;">Fiecare parametru măsurat pe drum, explicat simplu și comparat cu valorile normale pentru Jetta 1.4 TSI.</div>
+        <div id="repAllSpecs"></div>
       </div>
 
       <div class="card">
@@ -406,8 +446,14 @@
     0x07: "R",
     0x06: "N",
     0x05: "D",
+    0x0E: "M",
     0x09: "S",
-    0x0C: "M"
+    0x0C: "S"
+  };
+
+  const shortUuid = u => {
+    const s = String(u || "").toLowerCase();
+    return s.length === 36 ? s.slice(4, 8) : s;
   };
 
   const DTC_DICT = {
@@ -713,8 +759,8 @@
 
       const candidates = [];
       for (const svc of services) {
-        const uuid = svc.uuid.toLowerCase();
-        if (SKIP_SERVICES.has(uuid)) continue;
+        const uuid = shortUuid(svc.uuid);
+        if (Array.from(SKIP_SERVICES).some(s => shortUuid(s) === uuid)) continue;
         let chars = [];
         try { chars = await svc.getCharacteristics(); } catch (_) { continue; }
         const notifyChar = chars.find(c => c.properties.notify || c.properties.indicate);
@@ -722,7 +768,7 @@
         const dedicatedWrite = chars.find(c => c !== notifyChar && (c.properties.writeWithoutResponse || c.properties.write));
         const anyWrite = dedicatedWrite || chars.find(c => c.properties.writeWithoutResponse || c.properties.write);
         if (notifyChar && anyWrite) {
-          candidates.push({ uuid, notifyChar, writeChar: anyWrite, known: KNOWN_SERVICES.includes(uuid) });
+          candidates.push({ uuid, notifyChar, writeChar: anyWrite, known: KNOWN_SERVICES.some(k => shortUuid(k) === uuid) });
         }
       }
       candidates.sort((a, b) => Number(b.known) - Number(a.known));
@@ -734,9 +780,9 @@
       this.rxBuffer = "";
       this.bleInfo = {
         deviceName: this.device.name || "OBDII",
-        service: chosen.uuid.slice(4, 8),
-        txChar: this.txChar.uuid.slice(4, 8),
-        rxChar: this.rxChar.uuid.slice(4, 8)
+        service: chosen.uuid,
+        txChar: shortUuid(this.txChar.uuid),
+        rxChar: shortUuid(this.rxChar.uuid)
       };
 
       this._onNotify = ev => {
@@ -755,7 +801,7 @@
 
       await this.rxChar.startNotifications();
       this.rxChar.addEventListener("characteristicvaluechanged", this._onNotify);
-      log(`BLE conectat (${chosen.uuid.slice(4, 8)} TX:${this.txChar.uuid.slice(4, 8)} RX:${this.rxChar.uuid.slice(4, 8)})`);
+      log(`BLE conectat (${this.bleInfo.service} TX:${this.bleInfo.txChar} RX:${this.bleInfo.rxChar})`);
     }
 
     clearBuffer() { this.rxBuffer = ""; }
@@ -903,6 +949,7 @@
         if (compact === "223807") return `7E9 04 62 38 07 ${hex2(st.gear)}`;
         if (compact === "223808") return `7E9 04 62 38 08 ${hex2(st.selector)}`;
         if (compact === "22F405") return `7E9 04 62 F4 05 ${hex2(st.tcmTemp + 40)}`;
+        if (compact === "222104") return "7E9 04 62 21 04 64";
         if (compact === "22F40C") {
           return `7E9 05 62 F4 0C ${hex2((st.rpm >> 8) & 0xFF)} ${hex2(st.rpm & 0xFF)}`;
         }
@@ -941,6 +988,12 @@
       await transport.send("ATSP0", 2000);
       test = await transport.send("0100", 5000);
       await sleep(500);
+      transport.clearBuffer();
+      await transport.send("ATSH 7E0", 2000);
+      await transport.send("ATCRA 7E8", 2000);
+    } else if (!transport.fastTest) {
+      // Drain any late 7E9/broadcast echo from initial 0100 so 0133 doesn't desync
+      await sleep(250);
       transport.clearBuffer();
       await transport.send("ATSH 7E0", 2000);
       await transport.send("ATCRA 7E8", 2000);
@@ -993,6 +1046,7 @@
         pidStats: {},
         desyncSamples: [],
         tcmRawSamples: { selectorHexes: [], gearHexes: [], lastRaw: {} },
+        tcmDidProbe: { obdBitmaps: {}, positiveDids: [] },
         endScanRaw: {},
         logTail: []
       };
@@ -1018,8 +1072,14 @@
         speedSum: 0,
         speedCount: 0,
         speedMaxKmh: 0,
+        rpmSum: 0,
+        rpmCount: 0,
         rpmMax: 0,
         boostMaxBar: 0,
+        loadSum: 0,
+        loadCount: 0,
+        loadMax: null,
+        throttleMax: null,
         harshAccelCount: 0,
         harshBrakeCount: 0,
         coldStressSec: 0,
@@ -1027,6 +1087,10 @@
         fuelLitersEst: 0,
         coolantMin: null,
         coolantMax: null,
+        iatMin: null,
+        iatMax: null,
+        timingMin: null,
+        timingMax: null,
         voltStart: null,
         voltMin: null,
         voltMax: null,
@@ -1037,7 +1101,8 @@
         warmLtftSum: 0,
         warmLtftCount: 0,
         tcmTempMax: null,
-        gearsUsed: new Set()
+        gearsUsed: new Set(),
+        selectorsUsed: new Set()
       };
     }
 
@@ -1085,15 +1150,27 @@
             cmdCount++;
             const val = decodeMode01(pid, res.payload);
             if (val != null) {
-              if (pid === "010C") { this.live.rpm = val; if (val > this.stats.rpmMax) this.stats.rpmMax = val; }
+              if (pid === "010C") {
+                this.live.rpm = val;
+                if (val > this.stats.rpmMax) this.stats.rpmMax = val;
+                if (val > 300) { this.stats.rpmSum += val; this.stats.rpmCount++; }
+              }
               if (pid === "010D") this.live.speedKmh = val;
               if (pid === "010B") {
                 const boost = +((val - this.baroKpa) / 100).toFixed(2);
                 this.live.boostBar = boost;
                 if (boost > this.stats.boostMaxBar) this.stats.boostMaxBar = boost;
               }
-              if (pid === "0104") this.live.loadPct = val;
-              if (pid === "0111") this.live.throttlePct = val;
+              if (pid === "0104") {
+                this.live.loadPct = val;
+                this.stats.loadSum += val;
+                this.stats.loadCount++;
+                if (this.stats.loadMax == null || val > this.stats.loadMax) this.stats.loadMax = val;
+              }
+              if (pid === "0111") {
+                this.live.throttlePct = val;
+                if (this.stats.throttleMax == null || val > this.stats.throttleMax) this.stats.throttleMax = val;
+              }
             }
           }
 
@@ -1113,7 +1190,11 @@
                   this.stats.warmUpSec = Math.round((Date.now() - this.startMs) / 1000);
                 }
               }
-              if (spid === "010F") this.live.iatC = val;
+              if (spid === "010F") {
+                this.live.iatC = val;
+                if (this.stats.iatMin == null || val < this.stats.iatMin) this.stats.iatMin = val;
+                if (this.stats.iatMax == null || val > this.stats.iatMax) this.stats.iatMax = val;
+              }
               if (spid === "0106") {
                 this.live.stftPct = val;
                 if (this.live.coolantC != null && this.live.coolantC >= 70) {
@@ -1132,7 +1213,11 @@
                 this.live.voltageV = val;
                 this._recordVoltage(val);
               }
-              if (spid === "010E") this.live.timingDeg = val;
+              if (spid === "010E") {
+                this.live.timingDeg = val;
+                if (this.stats.timingMin == null || val < this.stats.timingMin) this.stats.timingMin = val;
+                if (this.stats.timingMax == null || val > this.stats.timingMax) this.stats.timingMax = val;
+              }
             }
           }
 
@@ -1159,6 +1244,7 @@
               const sHex = b.toString(16).toUpperCase().padStart(2, "0");
               if (!this.debug.tcmRawSamples.selectorHexes.includes(sHex)) this.debug.tcmRawSamples.selectorHexes.push(sHex);
               this.live.selector = SELECTOR_MAP[b] || ("0x" + sHex);
+              this.stats.selectorsUsed.add(this.live.selector);
             }
             const tRes = await sendValidated(this.transport, "22 F4 05", 0x62, p => validateUds22(0xF4, 0x05, p), this.debug);
             this.debug.tcmRawSamples.lastRaw.temp = tRes.raw;
@@ -1291,6 +1377,38 @@
           const tUdsRaw = await this.transport.send("19 02 09", 4000);
           this.debug.endScanRaw.tcm190209 = tUdsRaw;
           endScan.tcm.uds = parseUdsDtcs(extractIsoTpPayload(tUdsRaw, 0x59));
+
+          // ponytail: Temporary read-only TCM DID discovery on 7E1 until the Aisin 09S ATF oil temp DID is confirmed on a warm drive and wired directly into live polling
+          for (const bCmd of ["0120", "0140", "0160", "0180", "01A0"]) {
+            const bRaw = await this.transport.send(bCmd, 1500);
+            if (isNoData(bRaw)) break;
+            const bp = extractIsoTpPayload(bRaw, 0x41);
+            if (bp.length >= 6 && bp[0] === 0x41) {
+              this.debug.tcmDidProbe.obdBitmaps[bCmd] = bRaw;
+              if ((bp[5] & 0x01) === 0) break;
+            } else {
+              break;
+            }
+          }
+
+          const probeDids = [
+            "3801", "3802", "3803", "3804", "3805", "3806", "3809", "380B",
+            "380C", "380D", "380E", "380F", "3810", "3811", "3812", "3813",
+            "2104", "1006", "1007", "1009", "100A", "100C", "1108", "11B2",
+            "11B6", "1E10", "1E11", "1E13", "1E15", "1E18", "1E20", "1E2A",
+            "1E2F", "2001", "2002", "2005", "2011"
+          ];
+          for (const did of probeDids) {
+            const hi = parseInt(did.slice(0, 2), 16);
+            const lo = parseInt(did.slice(2, 4), 16);
+            const pRaw = await this.transport.send(`22 ${did.slice(0, 2)} ${did.slice(2, 4)}`, 1500);
+            if (isNoData(pRaw)) continue;
+            const pp = extractIsoTpPayload(pRaw, 0x62);
+            if (pp.length >= 4 && pp[0] === 0x62 && pp[1] === hi && pp[2] === lo) {
+              const dataHex = pp.slice(3).map(b => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
+              this.debug.tcmDidProbe.positiveDids.push({ did, dataHex });
+            }
+          }
         }
       } finally {
         try {
@@ -1301,6 +1419,8 @@
 
       const dist = +this.stats.distanceKm.toFixed(2);
       const avgSpeed = this.stats.speedCount ? +(this.stats.speedSum / this.stats.speedCount).toFixed(1) : 0;
+      const rpmAvg = this.stats.rpmCount ? Math.round(this.stats.rpmSum / this.stats.rpmCount) : null;
+      const loadAvg = this.stats.loadCount ? +(this.stats.loadSum / this.stats.loadCount).toFixed(1) : null;
       const voltAvg = this.stats.voltCount ? +(this.stats.voltSum / this.stats.voltCount).toFixed(2) : null;
       const warmStftAvg = this.stats.warmStftCount ? +(this.stats.warmStftSum / this.stats.warmStftCount).toFixed(1) : null;
       const warmLtftAvg = this.stats.warmLtftCount ? +(this.stats.warmLtftSum / this.stats.warmLtftCount).toFixed(1) : null;
@@ -1315,11 +1435,16 @@
         stats: {
           distanceKm: dist,
           idleSec: Math.round(this.stats.idleSec),
+          movingSec: Math.round(this.stats.movingSec),
           idlePct: Math.round((this.stats.idleSec / durationSec) * 100),
           avgSpeedKmh: avgSpeed,
           speedMaxKmh: this.stats.speedMaxKmh,
+          rpmAvg,
           rpmMax: this.stats.rpmMax,
           boostMaxBar: +this.stats.boostMaxBar.toFixed(2),
+          loadAvg,
+          loadMax: this.stats.loadMax,
+          throttleMax: this.stats.throttleMax,
           harshAccelCount: this.stats.harshAccelCount,
           harshBrakeCount: this.stats.harshBrakeCount,
           coldStressSec: Math.round(this.stats.coldStressSec),
@@ -1328,6 +1453,11 @@
           lPer100Est: lPer100,
           coolantMin: this.stats.coolantMin,
           coolantMax: this.stats.coolantMax,
+          iatMin: this.stats.iatMin,
+          iatMax: this.stats.iatMax,
+          timingMin: this.stats.timingMin,
+          timingMax: this.stats.timingMax,
+          baroKpa: this.baroKpa,
           warmStftAvg,
           warmLtftAvg,
           voltStart: this.stats.voltStart,
@@ -1335,7 +1465,8 @@
           voltAvg,
           voltMax: this.stats.voltMax,
           tcmTempMax: this.stats.tcmTempMax,
-          gearsUsed: Array.from(this.stats.gearsUsed).sort((a, b) => a - b)
+          gearsUsed: Array.from(this.stats.gearsUsed).sort((a, b) => a - b),
+          selectorsUsed: Array.from(this.stats.selectorsUsed)
         },
         endScan,
         debug: this.debug
@@ -1765,7 +1896,7 @@
 
     $("repTcmGrid").innerHTML = [
       ["Erori Cutie (OBD + UDS)", (t.confirmed.length + t.pending.length + t.uds.length) === 0 ? "0 erori" : [...t.confirmed, ...t.pending, ...t.uds.map(u => u.code)].join(", ")],
-      ["Temp. Maximă (F405)", s.tcmTempMax != null ? `${s.tcmTempMax} °C` : "N/A"],
+      ["Temp. TCM (F405 — antigel)", s.tcmTempMax != null ? `${s.tcmTempMax} °C` : "N/A"],
       ["Trepte folosite", s.gearsUsed.length ? s.gearsUsed.map(g => `T${g}`).join(", ") : "Doar P/N"]
     ].map(([k, v]) => `<div class="tile"><div class="k">${esc(k)}</div><div class="v sm">${esc(v)}</div></div>`).join("");
 
@@ -1792,8 +1923,97 @@
       $("repTrendsCard").classList.add("hidden");
     }
 
+    renderAllSpecs(trip, analysis);
+
     $("summaryTextOut").value = buildPlainSummary(trip, analysis);
     $("summaryToast").textContent = "";
+  }
+
+  function renderAllSpecs(trip, analysis) {
+    const s = trip.stats || {};
+    const e = trip.endScan?.engine || { confirmed: [], pending: [], permanent: [], uds: [], misfires: {} };
+    const t = trip.endScan?.tcm || { confirmed: [], pending: [], uds: [] };
+    const badge = (cls, label) => `<span class="pill ${cls}" style="padding:2px 8px;font-size:0.72rem;">${esc(label)}</span>`;
+    const row = (name, val, cls, label, help) => `<div class="spec-row">
+      <div class="spec-top"><span class="spec-name">${esc(name)}</span><span class="spec-val">${esc(val)} ${badge(cls, label)}</span></div>
+      <div class="spec-help">${esc(help)}</div>
+    </div>`;
+
+    const allEng = [...(e.confirmed || []), ...(e.pending || []), ...(e.permanent || [])];
+    const udsEng = (e.uds || []).map(u => `${u.code} (${u.status})`);
+    const engDtcVal = [allEng.join(", "), udsEng.join(", ")].filter(Boolean).join(" • ") || "0 erori";
+    const engDtcCls = (trip.endScan?.milOn || (e.confirmed || []).length) ? "bad" : ((allEng.length || udsEng.length) ? "warn" : "ok");
+    const engDtcLbl = engDtcCls === "bad" ? "Alertă" : (engDtcCls === "warn" ? "Atenție" : "Normal");
+
+    const misVals = ["cyl1", "cyl2", "cyl3", "cyl4"].map((k, i) => {
+      const m = e.misfires?.[k];
+      return m ? `C${i + 1}:${m.current}/${m.avg10}` : `C${i + 1}:-`;
+    }).join(" • ");
+    const maxCurMis = Math.max(0, ...["cyl1", "cyl2", "cyl3", "cyl4"].map(k => e.misfires?.[k]?.current || 0));
+    const maxAvgMis = Math.max(0, ...["cyl1", "cyl2", "cyl3", "cyl4"].map(k => e.misfires?.[k]?.avg10 || 0));
+    const misCls = (maxCurMis >= 15 || maxAvgMis >= 12) ? "bad" : ((maxCurMis >= 6 || maxAvgMis >= 6) ? "warn" : "ok");
+
+    const coolCls = s.coolantMax == null ? "" : (s.coolantMax >= 108 ? "bad" : (s.coolantMax >= 103 ? "warn" : "ok"));
+    const ltftCls = s.warmLtftAvg == null ? "" : (Math.abs(s.warmLtftAvg) > 12 ? "bad" : (Math.abs(s.warmLtftAvg) > 8 ? "warn" : "ok"));
+    const stftCls = s.warmStftAvg == null ? "" : (Math.abs(s.warmStftAvg) > 15 ? "warn" : "ok");
+
+    const tcmErrs = [...(t.confirmed || []), ...(t.pending || []), ...(t.uds || []).map(u => u.code)];
+    const tcmErrCls = ((t.confirmed || []).length || (t.uds || []).length) ? "bad" : ((t.pending || []).length ? "warn" : "ok");
+    const tcmTempCls = s.tcmTempMax == null ? "" : (s.tcmTempMax >= 118 ? "bad" : (s.tcmTempMax >= 108 ? "warn" : "ok"));
+
+    const voltCls = s.voltAvg == null ? "" : ((s.voltAvg < 12.4 || (s.voltMax != null && s.voltMax > 15.4)) ? "bad" : ((s.voltAvg < 13.1 || (s.voltMax != null && s.voltMax > 15.1)) ? "warn" : "ok"));
+    const coldCls = (s.coldStressSec || 0) >= 15 ? "warn" : "ok";
+
+    const groups = [
+      {
+        title: "Motor 1.4 TSI & Răcire",
+        rows: [
+          row("Bec Check Engine & Erori Motor", engDtcVal, engDtcCls, engDtcLbl, "Arată dacă calculatorul motorului a salvat coduri de defect (Active, Pending sau interne VW). Normal: 0 erori."),
+          row("Rateuri aprindere cilindri 1–4 (cur/med10)", misVals, misCls, misCls === "bad" ? "Alertă" : (misCls === "warn" ? "Atenție" : "Normal"), "Câte scântei/arderi au fost ratate pe fiecare cilindru (Mode 06). Normal: 0–5 la pornire rece; peste 10 indică bujie sau bobină."),
+          row("Temperatură antigel (pornire → max)", `${s.coolantMin ?? "-"}°C → ${s.coolantMax ?? "-"}°C${s.warmUpSec != null ? ` (calzi ≥75°C în ${fmtTime(s.warmUpSec)})` : ""}`, coolCls, coolCls === "bad" ? "Alertă" : (coolCls === "warn" ? "Atenție" : (coolCls ? "Normal" : "Info")), "Cât de repede și cât de sus a urcat temperatura motorului. Normal la drum cald: 85–98°C; peste 105°C e semn de supraîncălzire."),
+          row("Corecție benzină termen lung (LTFT la cald)", s.warmLtftAvg != null ? `${s.warmLtftAvg > 0 ? "+" : ""}${s.warmLtftAvg}%` : "Motorul nu a ajuns la 70°C", ltftCls, ltftCls === "bad" ? "Alertă" : (ltftCls === "warn" ? "Atenție" : (ltftCls ? "Normal" : "Info")), "Cât ajustează ECU amestecul aer/benzină ca să compenseze uzura sau aerul fals. Normal: între -8% și +8%."),
+          row("Corecție benzină termen scurt (STFT la cald)", s.warmStftAvg != null ? `${s.warmStftAvg > 0 ? "+" : ""}${s.warmStftAvg}%` : "Motorul nu a ajuns la 70°C", stftCls, stftCls === "warn" ? "Atenție" : (stftCls ? "Normal" : "Info"), "Ajustarea instantanee a injecției din mers. Normal oscilează între -10% și +10%."),
+          row("Presiune Turbo (Boost maxim)", `${s.boostMaxBar >= 0 ? "+" : ""}${s.boostMaxBar ?? "-"} bar`, "", "Info", "Presiunea suplimentară făcută de turbină peste aerul atmosferic. La 1.4 TSI urcă spre +0.8…+1.2 bar la accelerație tare."),
+          row("Sarcină motor (medie / maximă)", s.loadAvg != null ? `${s.loadAvg}% / ${s.loadMax ?? "-"}%` : "N/A", "", "Info", "Cât procent din puterea maximă a motorului a fost cerut pe drum (20–30% la ralanti, 70–95% la depășiri)."),
+          row("Deschidere clapetă accelerație (max)", s.throttleMax != null ? `${s.throttleMax}%` : "N/A", "", "Info", "Cât de mult s-a deschis clapeta de aer când ai apăsat pedala de accelerație."),
+          row("Temperatură aer admisie IAT (min / max)", s.iatMin != null ? `${s.iatMin}°C / ${s.iatMax}°C` : "N/A", "", "Info", "Temperatura aerului care intră în motor (vara sau în trafic crește peste temperatura de afară)."),
+          row("Avans aprindere (min / max)", s.timingMin != null ? `${s.timingMin}° / ${s.timingMax}°` : "N/A", "", "Info", "Momentul scânteii înaintea punctului mort superior; calculatorul îl reglează automat pentru eficiență fără detonații."),
+          row("Presiune atmosferică (Baro)", s.baroKpa != null ? `${s.baroKpa} kPa` : "N/A", "", "Info", "Presiunea aerului de afară (~100–102 kPa la șes), folosită ca referință zero pentru calculul Boost-ului turbo.")
+        ]
+      },
+      {
+        title: "Cutie Automată Aisin (8 trepte)",
+        rows: [
+          row("Erori cutie automată (OBD + UDS)", tcmErrs.length ? tcmErrs.join(", ") : "0 erori", tcmErrCls, tcmErrCls === "bad" ? "Alertă" : (tcmErrCls === "warn" ? "Atenție" : "Normal"), "Arată dacă calculatorul cutiei Aisin 09S a înregistrat probleme hidraulice, de senzori sau de comunicare. Normal: 0 erori."),
+          row("Poziții selector folosite", (s.selectorsUsed && s.selectorsUsed.length) ? s.selectorsUsed.join(", ") : "N/A", "", "Info", "Pozițiile manetei selectate pe parcursul drumului (P = Parcare, R = Marșarier, N = Neutru, D = Drive, M = Manual +/-)."),
+          row("Trepte de viteză folosite", (s.gearsUsed && s.gearsUsed.length) ? s.gearsUsed.map(g => `T${g}`).join(", ") : "Doar P/N sau 0 km/h", "", "Info", "Treptele reale (T1–T8) cuplate de cutia automată în mers."),
+          row("Temperatură TCM (DID F405)", s.tcmTempMax != null ? `${s.tcmTempMax} °C` : "N/A", tcmTempCls, tcmTempCls === "bad" ? "Alertă" : (tcmTempCls === "warn" ? "Atenție" : (tcmTempCls ? "Normal" : "Info")), "Temperatura raportată de modulul cutiei (momentan oglindește antigelul; senzorul dedicat de ulei ATF se verifică automat la final).")
+        ]
+      },
+      {
+        title: "Baterie & Alternator",
+        rows: [
+          row("Tensiune pornire / minim / medie / max", s.voltAvg != null ? `${s.voltStart ?? "-"}V / ${s.voltMin ?? "-"}V / ${s.voltAvg}V / ${s.voltMax ?? "-"}V` : "N/A", voltCls, voltCls === "bad" ? "Alertă" : (voltCls === "warn" ? "Atenție" : (voltCls ? "Normal" : "Info")), "Cu motorul pornit pe VW, alternatorul inteligent încarcă normal între 13.2V și 14.9V; sub 12.6V în mers indică problemă de încărcare.")
+        ]
+      },
+      {
+        title: "Drum, Consum & Stil de Condus",
+        rows: [
+          row("Durată totală & Distanță", `${fmtTime(trip.durationSec || 0)} • ${s.distanceKm ?? 0} km`, "", "Info", "Timpul total cât a fost pornită înregistrarea și distanța cumulată din senzorul de viteză al mașinii."),
+          row("Viteză medie / maximă", `${s.avgSpeedKmh ?? 0} km/h / ${s.speedMaxKmh ?? 0} km/h`, "", "Info", "Viteza medie pe tot drumul (inclusiv opriri) și vârful maxim atins."),
+          row("Turație motor (medie / maximă)", s.rpmAvg != null ? `${s.rpmAvg} RPM / ${s.rpmMax ?? 0} RPM` : `${s.rpmMax ?? 0} RPM max`, "", "Info", "Media turațiilor când motorul a mers și turația maximă atinsă."),
+          row("Timp în mișcare vs Ralanti", `${fmtTime(s.movingSec ?? Math.max(0, (trip.durationSec || 0) - (s.idleSec || 0)))} mișcare / ${fmtTime(s.idleSec || 0)} ralanti (${s.idlePct ?? 0}%)`, "", "Info", "Cât timp s-a învârtit mașina pe roți față de timpul petrecut pe loc cu motorul pornit (semafoare, încălzire)."),
+          row("Consum estimat de benzină", s.lPer100Est != null ? `~${s.lPer100Est} L/100km (${s.fuelEstL ?? 0} L)` : `${s.fuelEstL ?? 0} L total`, "", "Info", "Calcul orientativ din aerul măsurat pe admisie; pe drumuri scurte (<0.3 km) se afișează doar litrii consumați."),
+          row("Forțare pe motor rece (<65°C)", `${s.coldStressSec ?? 0} sec`, coldCls, coldCls === "warn" ? "Atenție" : "Normal", "Secunde cu accelerație tare (>3000 RPM sau >0.45 bar turbo) înainte ca antigelul să treacă de 65°C. Recomandat: 0s."),
+          row("Accelerări / Frânări bruște", `${s.harshAccelCount ?? 0}↑ / ${s.harshBrakeCount ?? 0}↓`, "", "Info", "Numărul de schimbări rapide de viteză detectate din senzorul de viteză.")
+        ]
+      }
+    ];
+
+    $("repAllSpecs").innerHTML = groups.map(g => `<div class="spec-group">
+      <div class="spec-group-title">${esc(g.title)}</div>
+      ${g.rows.join("")}
+    </div>`).join("");
   }
 
   function buildPlainSummary(trip, analysis) {
@@ -1946,9 +2166,12 @@
       assert(pend.length === 1 && pend[0] === "P0456", "Pending P0456 parse failed");
       assert(describeDtc("P0456").toUpperCase().includes("EVAP"), "describeDtc P0456 missing EVAP");
 
-      // 4. Desync validator
+      // 4. Desync validator & BLE UUID / selector calibrations
       assert(validateMode01("010D", [0x41, 0x0C, 0x15, 0xAE]) === false, "Desync validator failed to reject");
       assert(validateMode01("010D", [0x41, 0x0D, 0x00]) === true, "Desync validator rejected valid 010D");
+      assert(shortUuid("fff0") === "fff0", "shortUuid short input failed");
+      assert(shortUuid("0000fff0-0000-1000-8000-00805f9b34fb") === "fff0", "shortUuid 128-bit input failed");
+      assert(SELECTOR_MAP[0x0E] === "M", "SELECTOR_MAP[0x0E] should be M");
 
       // 5. Full end-to-end fast simulated trip + DB roundtrip + UI report + OLED toggle
       const sim = new SimElmTransport({ fastTest: true });
@@ -1960,11 +2183,14 @@
       assert(trip.analysis.verdict === "WARN", `Expected WARN verdict, got ${trip.analysis.verdict}`);
       assert(trip.stats.distanceKm > 0, "distanceKm should be > 0");
       assert(trip.stats.boostMaxBar > 0, "boostMaxBar should be > 0");
+      assert(trip.stats.loadMax > 0, "loadMax should be > 0");
       assert(trip.stats.gearsUsed.length >= 2, "gearsUsed should have multiple gears");
+      assert(trip.stats.selectorsUsed.includes("D"), "selectorsUsed should include D");
       assert(trip.debug && trip.debug.pidStats["010C"]?.ok > 0, "debug.pidStats[010C].ok missing");
       assert((trip.debug.endScanRaw.engine190209 || "").includes("59 02"), "debug.endScanRaw.engine190209 missing 59 02");
       assert(trip.debug.tcmRawSamples.selectorHexes.length >= 2, "debug.tcmRawSamples.selectorHexes should have >= 2");
       assert(trip.debug.tcmRawSamples.gearHexes.length >= 2, "debug.tcmRawSamples.gearHexes should have >= 2");
+      assert(trip.debug.tcmDidProbe.positiveDids.some(d => d.did === "2104"), "tcmDidProbe missing 2104");
 
       await saveTrip(trip);
       const loaded = await loadTrips();
@@ -1973,6 +2199,7 @@
       renderReport(trip);
       switchTab("report");
       assert(!$("reportContent").classList.contains("hidden"), "Report tab did not render");
+      assert($("repAllSpecs").querySelectorAll(".spec-row").length >= 15, "repAllSpecs should render >= 15 rows");
 
       setOledMode(true);
       assert(!$("oledOverlay").classList.contains("hidden"), "OLED overlay did not turn on");
