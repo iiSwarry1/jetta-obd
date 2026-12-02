@@ -354,6 +354,7 @@
       <div class="card">
         <div class="btn-row">
           <button id="btnCopySummary" class="action success">Copiază Rezumat</button>
+          <button id="btnCopyDebugJson" class="action secondary">Copiază JSON (Debug)</button>
           <button id="btnExportTrip" class="action secondary">Exportă JSON Cursă</button>
         </div>
         <div id="summaryToast" class="toast"></div>
@@ -667,6 +668,7 @@
       this.decoder = new TextDecoder("utf-8");
       this.encoder = new TextEncoder();
       this.onDisconnect = null;
+      this.bleInfo = null;
       this.enqueue = createCommandQueue((cmd, ms) => this._sendSingle(cmd, ms));
     }
 
@@ -730,6 +732,12 @@
       this.rxChar = chosen.notifyChar;
       this.txChar = chosen.writeChar;
       this.rxBuffer = "";
+      this.bleInfo = {
+        deviceName: this.device.name || "OBDII",
+        service: chosen.uuid.slice(4, 8),
+        txChar: this.txChar.uuid.slice(4, 8),
+        rxChar: this.rxChar.uuid.slice(4, 8)
+      };
 
       this._onNotify = ev => {
         const chunk = this.decoder.decode(ev.target.value, { stream: true });
@@ -811,6 +819,7 @@
       this.header = "7DF";
       this.cra = null;
       this.tick = 0;
+      this.bleInfo = { deviceName: "SIM", service: "fff0", txChar: "fff2", rxChar: "fff1" };
       this.enqueue = createCommandQueue((cmd, ms) => this._sendSingle(cmd, ms));
     }
 
@@ -912,7 +921,7 @@
   const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   async function initElmSession(transport, log) {
-    await transport.send("ATZ", 4500);
+    const atzRaw = await transport.send("ATZ", 4500);
     if (!transport.fastTest) await sleep(300);
     transport.clearBuffer();
 
@@ -922,8 +931,10 @@
     await transport.send("ATSH 7E0", 2000);
     await transport.send("ATCRA 7E8", 2000);
 
+    let usedFallbackAtsp0 = false;
     let test = await transport.send("0100", 3000);
     if (isNoData(test)) {
+      usedFallbackAtsp0 = true;
       log("ATSP6 nu a răspuns, încerc fallback ATSP0...");
       await transport.send("ATSH 7DF", 2000);
       await transport.send("ATCRA", 2000);
@@ -934,16 +945,30 @@
       await transport.send("ATSH 7E0", 2000);
       await transport.send("ATCRA 7E8", 2000);
     }
-    return !isNoData(test);
+    return { ok: !isNoData(test), usedFallbackAtsp0, atzRaw, test0100Raw: test };
   }
 
-  async function sendValidated(transport, cmd, expectedSvc, validatorFn) {
+  function bumpPidStat(debugAcc, cmd, field) {
+    if (!debugAcc) return;
+    if (!debugAcc.pidStats[cmd]) debugAcc.pidStats[cmd] = { ok: 0, noData: 0, desync: 0 };
+    debugAcc.pidStats[cmd][field]++;
+  }
+
+  async function sendValidated(transport, cmd, expectedSvc, validatorFn, debugAcc) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const raw = await transport.send(cmd, 2500);
-      if (isNoData(raw)) return { raw, payload: [] };
+      if (isNoData(raw)) {
+        bumpPidStat(debugAcc, cmd, "noData");
+        return { raw, payload: [] };
+      }
       const payload = extractIsoTpPayload(raw, expectedSvc);
       if (!validatorFn || validatorFn(payload)) {
+        bumpPidStat(debugAcc, cmd, "ok");
         return { raw, payload };
+      }
+      bumpPidStat(debugAcc, cmd, "desync");
+      if (debugAcc && debugAcc.desyncSamples.length < 10) {
+        debugAcc.desyncSamples.push({ cmd, raw });
       }
       await sleep(120);
       transport.clearBuffer();
@@ -957,7 +982,26 @@
     constructor(transport, onUpdate, logFn) {
       this.transport = transport;
       this.onUpdate = onUpdate;
-      this.log = logFn;
+      this.debug = {
+        bleInfo: transport.bleInfo || null,
+        initInfo: null,
+        disconnectCount: 0,
+        cycles: 0,
+        hzMin: null,
+        hzMax: null,
+        hzLast: 0,
+        pidStats: {},
+        desyncSamples: [],
+        tcmRawSamples: { selectorHexes: [], gearHexes: [], lastRaw: {} },
+        endScanRaw: {},
+        logTail: []
+      };
+      this.log = msg => {
+        const ts = new Date().toLocaleTimeString("ro-RO", { hour12: false });
+        this.debug.logTail.push(`[${ts}] ${msg}`);
+        if (this.debug.logTail.length > 40) this.debug.logTail.shift();
+        if (logFn) logFn(msg);
+      };
       this.running = false;
       this.pausedDisconnected = false;
       this.startMs = Date.now();
@@ -1001,14 +1045,15 @@
       this.running = true;
       this.startMs = Date.now();
 
-      const ok = await initElmSession(this.transport, this.log);
-      if (!ok) this.log("Atenție: ECU nu a răspuns la 0100 — verifică contactul/motorul.");
+      const initInfo = await initElmSession(this.transport, this.log);
+      this.debug.initInfo = initInfo;
+      if (!initInfo.ok) this.log("Atenție: ECU nu a răspuns la 0100 — verifică contactul/motorul.");
 
-      const baroRes = await sendValidated(this.transport, "0133", 0x41, p => validateMode01("0133", p));
+      const baroRes = await sendValidated(this.transport, "0133", 0x41, p => validateMode01("0133", p), this.debug);
       const baroVal = decodeMode01("0133", baroRes.payload);
       if (typeof baroVal === "number" && baroVal >= 70 && baroVal <= 110) this.baroKpa = baroVal;
 
-      const vInitRes = await sendValidated(this.transport, "0142", 0x41, p => validateMode01("0142", p));
+      const vInitRes = await sendValidated(this.transport, "0142", 0x41, p => validateMode01("0142", p), this.debug);
       const vInit = decodeMode01("0142", vInitRes.payload);
       if (typeof vInit === "number") {
         this.live.voltageV = vInit;
@@ -1032,10 +1077,11 @@
         }
         try {
           cycle++;
+          this.debug.cycles = cycle;
           const fastPids = ["010C", "010D", "010B", "0104", "0111"];
           for (const pid of fastPids) {
             if (!this.running || this.pausedDisconnected) break;
-            const res = await sendValidated(this.transport, pid, 0x41, p => validateMode01(pid, p));
+            const res = await sendValidated(this.transport, pid, 0x41, p => validateMode01(pid, p), this.debug);
             cmdCount++;
             const val = decodeMode01(pid, res.payload);
             if (val != null) {
@@ -1055,7 +1101,7 @@
           if (this.running && !this.pausedDisconnected && (this.transport.fastTest || cycle % 3 === 1)) {
             const spid = slowEnginePids[slowIdx % slowEnginePids.length];
             slowIdx++;
-            const res = await sendValidated(this.transport, spid, 0x41, p => validateMode01(spid, p));
+            const res = await sendValidated(this.transport, spid, 0x41, p => validateMode01(spid, p), this.debug);
             cmdCount++;
             const val = decodeMode01(spid, res.payload);
             if (val != null) {
@@ -1098,17 +1144,24 @@
             await this.transport.send("ATSH 7E1", 1500);
             await this.transport.send("ATCRA 7E9", 1500);
 
-            const gRes = await sendValidated(this.transport, "22 38 07", 0x62, p => validateUds22(0x38, 0x07, p));
+            const gRes = await sendValidated(this.transport, "22 38 07", 0x62, p => validateUds22(0x38, 0x07, p), this.debug);
+            this.debug.tcmRawSamples.lastRaw.gear = gRes.raw;
             if (gRes.payload[0] === 0x62 && gRes.payload.length >= 4) {
+              const gHex = gRes.payload[3].toString(16).toUpperCase().padStart(2, "0");
+              if (!this.debug.tcmRawSamples.gearHexes.includes(gHex)) this.debug.tcmRawSamples.gearHexes.push(gHex);
               this.live.gear = gRes.payload[3];
               if (this.live.gear > 0) this.stats.gearsUsed.add(this.live.gear);
             }
-            const sRes = await sendValidated(this.transport, "22 38 08", 0x62, p => validateUds22(0x38, 0x08, p));
+            const sRes = await sendValidated(this.transport, "22 38 08", 0x62, p => validateUds22(0x38, 0x08, p), this.debug);
+            this.debug.tcmRawSamples.lastRaw.selector = sRes.raw;
             if (sRes.payload[0] === 0x62 && sRes.payload.length >= 4) {
               const b = sRes.payload[3];
-              this.live.selector = SELECTOR_MAP[b] || ("0x" + b.toString(16).toUpperCase().padStart(2, "0"));
+              const sHex = b.toString(16).toUpperCase().padStart(2, "0");
+              if (!this.debug.tcmRawSamples.selectorHexes.includes(sHex)) this.debug.tcmRawSamples.selectorHexes.push(sHex);
+              this.live.selector = SELECTOR_MAP[b] || ("0x" + sHex);
             }
-            const tRes = await sendValidated(this.transport, "22 F4 05", 0x62, p => validateUds22(0xF4, 0x05, p));
+            const tRes = await sendValidated(this.transport, "22 F4 05", 0x62, p => validateUds22(0xF4, 0x05, p), this.debug);
+            this.debug.tcmRawSamples.lastRaw.temp = tRes.raw;
             if (tRes.payload[0] === 0x62 && tRes.payload.length >= 4) {
               const tc = tRes.payload[3] - 40;
               this.live.tcmTempC = tc;
@@ -1156,6 +1209,9 @@
           const winSec = (tNow - rateWindowStart) / 1000;
           if (winSec >= 2) {
             this.live.hz = +(cmdCount / winSec).toFixed(1);
+            this.debug.hzLast = this.live.hz;
+            if (this.debug.hzMin == null || this.live.hz < this.debug.hzMin) this.debug.hzMin = this.live.hz;
+            if (this.debug.hzMax == null || this.live.hz > this.debug.hzMax) this.debug.hzMax = this.live.hz;
             cmdCount = 0;
             rateWindowStart = tNow;
           }
@@ -1167,6 +1223,7 @@
           }
         } catch (err) {
           if (err.message === "BLE_DISCONNECTED") {
+            this.debug.disconnectCount++;
             this.log("Conexiune BLE pierdută — încerc reconectarea...");
             this.pausedDisconnected = true;
           } else {
@@ -1201,19 +1258,23 @@
           await this.transport.send("ATSH 7E0", 1500);
           await this.transport.send("ATCRA 7E8", 1500);
 
-          const m01Res = await sendValidated(this.transport, "0101", 0x41, p => validateMode01("0101", p));
+          const m01Res = await sendValidated(this.transport, "0101", 0x41, p => validateMode01("0101", p), this.debug);
+          this.debug.endScanRaw["0101"] = m01Res.raw;
           const m01 = decodeMode01("0101", m01Res.payload);
           if (m01) endScan.milOn = m01.milOn;
 
           for (const [key, cmd, svc] of [["confirmed", "03", 0x43], ["pending", "07", 0x47], ["permanent", "0A", 0x4A]]) {
             const raw = await this.transport.send(cmd, 3000);
+            this.debug.endScanRaw[`engine_${key}`] = raw;
             endScan.engine[key] = parseObdDtcs(extractIsoTpPayload(raw, svc), svc);
           }
           const eUdsRaw = await this.transport.send("19 02 09", 4000);
+          this.debug.endScanRaw.engine190209 = eUdsRaw;
           endScan.engine.uds = parseUdsDtcs(extractIsoTpPayload(eUdsRaw, 0x59));
 
           for (const [cyl, cmd] of [["cyl1", "06A2"], ["cyl2", "06A3"], ["cyl3", "06A4"], ["cyl4", "06A5"]]) {
             const raw = await this.transport.send(cmd, 3000);
+            this.debug.endScanRaw[`m${cmd}`] = raw;
             const parsed = parseMode06Misfire(extractIsoTpPayload(raw, 0x46));
             if (parsed) endScan.engine.misfires[cyl] = parsed;
           }
@@ -1224,9 +1285,11 @@
 
           for (const [key, cmd, svc] of [["confirmed", "03", 0x43], ["pending", "07", 0x47]]) {
             const raw = await this.transport.send(cmd, 3000);
+            this.debug.endScanRaw[`tcm_${key}`] = raw;
             endScan.tcm[key] = parseObdDtcs(extractIsoTpPayload(raw, svc), svc);
           }
           const tUdsRaw = await this.transport.send("19 02 09", 4000);
+          this.debug.endScanRaw.tcm190209 = tUdsRaw;
           endScan.tcm.uds = parseUdsDtcs(extractIsoTpPayload(tUdsRaw, 0x59));
         }
       } finally {
@@ -1274,7 +1337,8 @@
           tcmTempMax: this.stats.tcmTempMax,
           gearsUsed: Array.from(this.stats.gearsUsed).sort((a, b) => a - b)
         },
-        endScan
+        endScan,
+        debug: this.debug
       };
     }
   }
@@ -1751,19 +1815,32 @@
     return lines.join("\n");
   }
 
-  $("btnCopySummary").addEventListener("click", async () => {
-    const txt = $("summaryTextOut").value;
+  async function copyToClipboardWithFallback(txt, okMsg) {
     if (!txt) return;
     let ok = false;
     try {
       if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(txt); ok = true; }
     } catch (_) {}
     if (!ok) {
+      $("summaryTextOut").value = txt;
       $("summaryTextOut").focus();
       $("summaryTextOut").select();
       try { ok = document.execCommand("copy"); } catch (_) {}
     }
-    $("summaryToast").textContent = ok ? "Rezumat copiat!" : "Selectează textul și dă Copy manual.";
+    $("summaryToast").textContent = ok ? okMsg : "Textul a fost pus în caseta de jos — dă Select All + Copy manual.";
+  }
+
+  $("btnCopySummary").addEventListener("click", () => {
+    if (!currentReportTrip) return;
+    const analysis = currentReportTrip.analysis || analyzeTrip(currentReportTrip, cachedHistory);
+    const txt = buildPlainSummary(currentReportTrip, analysis);
+    $("summaryTextOut").value = txt;
+    copyToClipboardWithFallback(txt, "Rezumat copiat!");
+  });
+
+  $("btnCopyDebugJson").addEventListener("click", () => {
+    if (!currentReportTrip) return;
+    copyToClipboardWithFallback(JSON.stringify(currentReportTrip, null, 2), "JSON Debug copiat! Lipește-l în chat.");
   });
 
   $("btnExportTrip").addEventListener("click", () => {
@@ -1884,6 +1961,10 @@
       assert(trip.stats.distanceKm > 0, "distanceKm should be > 0");
       assert(trip.stats.boostMaxBar > 0, "boostMaxBar should be > 0");
       assert(trip.stats.gearsUsed.length >= 2, "gearsUsed should have multiple gears");
+      assert(trip.debug && trip.debug.pidStats["010C"]?.ok > 0, "debug.pidStats[010C].ok missing");
+      assert((trip.debug.endScanRaw.engine190209 || "").includes("59 02"), "debug.endScanRaw.engine190209 missing 59 02");
+      assert(trip.debug.tcmRawSamples.selectorHexes.length >= 2, "debug.tcmRawSamples.selectorHexes should have >= 2");
+      assert(trip.debug.tcmRawSamples.gearHexes.length >= 2, "debug.tcmRawSamples.gearHexes should have >= 2");
 
       await saveTrip(trip);
       const loaded = await loadTrips();
