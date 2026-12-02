@@ -1119,12 +1119,11 @@
       if (this.header === "7E1") {
         if (compact === "223808") return `7E9 04 62 38 08 ${hex2(st.selector)}`;
         if (compact === "22F405") return `7E9 04 62 F4 05 ${hex2(st.coolant + 40)}`;
-        if (compact === "222102") return `7E9 05 62 21 02 03 ${hex2(st.selector)}`;
-        if (compact === "222103") return "7E9 05 62 21 03 00 00";
         if (compact === "222104") return `7E9 04 62 21 04 ${hex2(st.tcmTemp + 40)}`;
-        if (compact === "222105") return "7E9 05 62 21 05 00 00";
-        if (compact === "222106") return "7E9 05 62 21 06 00 00";
-        if (compact === "22210A") return "7E9 04 62 21 0A 01";
+        if (compact === "22210C") return "7E9 04 62 21 0C 00";
+        if (compact === "22210E") return "7E9 04 62 21 0E 00";
+        if (compact === "22210F") return `7E9 04 62 21 0F ${st.selector === 0x05 ? "02" : "00"}`;
+        if (compact === "222112") return "7E9 04 62 21 12 01";
         if (compact === "22F40C") {
           return `7E9 05 62 F4 0C ${hex2((st.rpm >> 8) & 0xFF)} ${hex2(st.rpm & 0xFF)}`;
         }
@@ -1301,10 +1300,11 @@
         this._recordVoltage(vInit);
       }
 
-      const slowEnginePids = ["0105", "010F", "0106", "0107", "0142", "010E"];
+      const slowEnginePids = ["0104", "0111", "0105", "010F", "0106", "0107", "0142", "010E"];
       let slowIdx = 0;
       let cycle = 0;
       let lastTcmMs = 0;
+      let tcmTick = 0;
       let prevSampleMs = Date.now();
       let prevSpeed = 0;
       let cmdCount = 0;
@@ -1318,7 +1318,7 @@
         try {
           cycle++;
           this.debug.cycles = cycle;
-          const fastPids = ["010C", "010D", "010B", "0104", "0111"];
+          const fastPids = ["010C", "010D", "010B"];
           for (const pid of fastPids) {
             if (!this.running || this.pausedDisconnected) break;
             const res = await sendValidated(this.transport, pid, 0x41, p => validateMode01(pid, p), this.debug);
@@ -1336,127 +1336,10 @@
                 this.live.boostBar = boost;
                 if (boost > this.stats.boostMaxBar) this.stats.boostMaxBar = boost;
               }
-              if (pid === "0104") {
-                this.live.loadPct = val;
-                this.stats.loadSum += val;
-                this.stats.loadCount++;
-                if (this.stats.loadMax == null || val > this.stats.loadMax) this.stats.loadMax = val;
-              }
-              if (pid === "0111") {
-                this.live.throttlePct = val;
-                if (this.stats.throttleMax == null || val > this.stats.throttleMax) this.stats.throttleMax = val;
-              }
             }
           }
 
-          // Slow Engine PID: 1 per 3 fast cycles (or every cycle in fastTest)
-          if (this.running && !this.pausedDisconnected && (this.transport.fastTest || cycle % 3 === 1)) {
-            const spid = slowEnginePids[slowIdx % slowEnginePids.length];
-            slowIdx++;
-            const res = await sendValidated(this.transport, spid, 0x41, p => validateMode01(spid, p), this.debug);
-            cmdCount++;
-            const val = decodeMode01(spid, res.payload);
-            if (val != null) {
-              if (spid === "0105") {
-                this.live.coolantC = val;
-                if (this.stats.coolantMin == null || val < this.stats.coolantMin) this.stats.coolantMin = val;
-                if (this.stats.coolantMax == null || val > this.stats.coolantMax) this.stats.coolantMax = val;
-                if (this.stats.warmUpSec == null && val >= 75) {
-                  this.stats.warmUpSec = Math.round((Date.now() - this.startMs) / 1000);
-                }
-              }
-              if (spid === "010F") {
-                this.live.iatC = val;
-                if (this.stats.iatMin == null || val < this.stats.iatMin) this.stats.iatMin = val;
-                if (this.stats.iatMax == null || val > this.stats.iatMax) this.stats.iatMax = val;
-              }
-              if (spid === "0106") {
-                this.live.stftPct = val;
-                if (this.live.coolantC != null && this.live.coolantC >= 70) {
-                  this.stats.warmStftSum += val;
-                  this.stats.warmStftCount++;
-                }
-              }
-              if (spid === "0107") {
-                this.live.ltftPct = val;
-                if (this.live.coolantC != null && this.live.coolantC >= 70) {
-                  this.stats.warmLtftSum += val;
-                  this.stats.warmLtftCount++;
-                }
-              }
-              if (spid === "0142") {
-                this.live.voltageV = val;
-                this._recordVoltage(val);
-              }
-              if (spid === "010E") {
-                this.live.timingDeg = val;
-                if (this.stats.timingMin == null || val < this.stats.timingMin) this.stats.timingMin = val;
-                if (this.stats.timingMax == null || val > this.stats.timingMax) this.stats.timingMax = val;
-              }
-            }
-          }
-
-          // Slow TCM Loop (7E1): every 8s (or every 4 cycles in fastTest)
-          const nowMs = Date.now();
-          const tcmDue = this.transport.fastTest ? (cycle % 4 === 0) : (nowMs - lastTcmMs >= 8000);
-          if (this.running && !this.pausedDisconnected && tcmDue) {
-            lastTcmMs = nowMs;
-            await this.transport.send("ATSH 7E1", 1500);
-            await this.transport.send("ATCRA 7E9", 1500);
-
-            const sRes = await sendValidated(this.transport, "22 38 08", 0x62, p => validateUds22(0x38, 0x08, p), this.debug);
-            this.debug.tcmRawSamples.lastRaw.selector = sRes.raw;
-            if (sRes.payload[0] === 0x62 && sRes.payload.length >= 4) {
-              const b = sRes.payload[3];
-              const sHex = b.toString(16).toUpperCase().padStart(2, "0");
-              if (!this.debug.tcmRawSamples.selectorHexes.includes(sHex)) this.debug.tcmRawSamples.selectorHexes.push(sHex);
-              this.live.selector = SELECTOR_MAP[b] || ("0x" + sHex);
-              this.stats.selectorsUsed.add(this.live.selector);
-            }
-
-            const tRes = await sendValidated(this.transport, "22 21 04", 0x62, p => validateUds22(0x21, 0x04, p), this.debug);
-            this.debug.tcmRawSamples.lastRaw.atf = tRes.raw;
-            if (tRes.payload[0] === 0x62 && tRes.payload.length >= 4) {
-              const rawByte = tRes.payload[3];
-              const rawHex = rawByte.toString(16).toUpperCase().padStart(2, "0");
-              if (this.debug.tcmRawSamples.atfFirstHex == null) this.debug.tcmRawSamples.atfFirstHex = rawHex;
-              if (this.debug.tcmRawSamples.atfMaxHex == null || rawByte > parseInt(this.debug.tcmRawSamples.atfMaxHex, 16)) {
-                this.debug.tcmRawSamples.atfMaxHex = rawHex;
-              }
-              const tc = rawByte - 40;
-              this.live.tcmTempC = tc;
-              if (this.stats.tcmTempMax == null || tc > this.stats.tcmTempMax) this.stats.tcmTempMax = tc;
-            }
-            cmdCount += 2;
-
-            // ponytail: Temporary capture of positive 2102..2106 TCM DIDs in motion/gear to check for native gear/Sport flags without touching live.gear
-            if (this.live.speedKmh > 3 || (this.live.selector !== "P" && this.live.selector !== "N") || !this.debug.tcmRawSamples.movingSnapshots.length) {
-              const snap = { spd: this.live.speedKmh, rpm: this.live.rpm, sel: this.live.selector, estG: this.live.gear };
-              for (const did of ["2102", "2103", "2105", "2106"]) {
-                const hi = parseInt(did.slice(0, 2), 16);
-                const lo = parseInt(did.slice(2, 4), 16);
-                const dRes = await sendValidated(this.transport, `22 ${did.slice(0, 2)} ${did.slice(2, 4)}`, 0x62, p => validateUds22(hi, lo, p), this.debug);
-                cmdCount++;
-                if (dRes.payload[0] === 0x62 && dRes.payload.length >= 4) {
-                  const hexStr = dRes.payload.slice(3).map(b => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
-                  if (!this.debug.tcmRawSamples.didHexes[did]) this.debug.tcmRawSamples.didHexes[did] = [];
-                  if (this.debug.tcmRawSamples.didHexes[did].length < 30 && !this.debug.tcmRawSamples.didHexes[did].includes(hexStr)) {
-                    this.debug.tcmRawSamples.didHexes[did].push(hexStr);
-                  }
-                  snap[`d${did}`] = hexStr;
-                }
-              }
-              const snaps = this.debug.tcmRawSamples.movingSnapshots;
-              const prev = snaps[snaps.length - 1];
-              const changed = !prev || prev.sel !== snap.sel || ["d2102", "d2103", "d2105", "d2106"].some(k => prev[k] !== snap[k]);
-              if (changed && snaps.length < 16) snaps.push(snap);
-            }
-
-            await this.transport.send("ATSH 7E0", 1500);
-            await this.transport.send("ATCRA 7E8", 1500);
-          }
-
-          // Integrate metrics
+          // Integrate fast metrics & repaint dashboard immediately (zero wait behind slow/TCM queries)
           const tNow = Date.now();
           // In fastTest mode, simulate 0.5s per cycle so distance/stats accumulate deterministically in <1s
           const dtSec = this.transport.fastTest ? 0.5 : Math.min(3, Math.max(0.05, (tNow - prevSampleMs) / 1000));
@@ -1509,6 +1392,125 @@
           }
 
           this.onUpdate(this.live, this.stats, Math.round((tNow - this.startMs) / 1000));
+
+          // Slow Engine PID: 1 per 3 fast cycles (or every cycle in fastTest)
+          if (this.running && !this.pausedDisconnected && (this.transport.fastTest || cycle % 3 === 1)) {
+            const spid = slowEnginePids[slowIdx % slowEnginePids.length];
+            slowIdx++;
+            const res = await sendValidated(this.transport, spid, 0x41, p => validateMode01(spid, p), this.debug);
+            cmdCount++;
+            const val = decodeMode01(spid, res.payload);
+            if (val != null) {
+              if (spid === "0104") {
+                this.live.loadPct = val;
+                this.stats.loadSum += val;
+                this.stats.loadCount++;
+                if (this.stats.loadMax == null || val > this.stats.loadMax) this.stats.loadMax = val;
+              }
+              if (spid === "0111") {
+                this.live.throttlePct = val;
+                if (this.stats.throttleMax == null || val > this.stats.throttleMax) this.stats.throttleMax = val;
+              }
+              if (spid === "0105") {
+                this.live.coolantC = val;
+                if (this.stats.coolantMin == null || val < this.stats.coolantMin) this.stats.coolantMin = val;
+                if (this.stats.coolantMax == null || val > this.stats.coolantMax) this.stats.coolantMax = val;
+                if (this.stats.warmUpSec == null && val >= 75) {
+                  this.stats.warmUpSec = Math.round((Date.now() - this.startMs) / 1000);
+                }
+              }
+              if (spid === "010F") {
+                this.live.iatC = val;
+                if (this.stats.iatMin == null || val < this.stats.iatMin) this.stats.iatMin = val;
+                if (this.stats.iatMax == null || val > this.stats.iatMax) this.stats.iatMax = val;
+              }
+              if (spid === "0106") {
+                this.live.stftPct = val;
+                if (this.live.coolantC != null && this.live.coolantC >= 70) {
+                  this.stats.warmStftSum += val;
+                  this.stats.warmStftCount++;
+                }
+              }
+              if (spid === "0107") {
+                this.live.ltftPct = val;
+                if (this.live.coolantC != null && this.live.coolantC >= 70) {
+                  this.stats.warmLtftSum += val;
+                  this.stats.warmLtftCount++;
+                }
+              }
+              if (spid === "0142") {
+                this.live.voltageV = val;
+                this._recordVoltage(val);
+              }
+              if (spid === "010E") {
+                this.live.timingDeg = val;
+                if (this.stats.timingMin == null || val < this.stats.timingMin) this.stats.timingMin = val;
+                if (this.stats.timingMax == null || val > this.stats.timingMax) this.stats.timingMax = val;
+              }
+            }
+          }
+
+          // Slow TCM Loop (7E1): every 10s (or every 4 cycles in fastTest)
+          const nowMs = Date.now();
+          const tcmDue = this.transport.fastTest ? (cycle % 4 === 0) : (nowMs - lastTcmMs >= 10000);
+          if (this.running && !this.pausedDisconnected && tcmDue) {
+            lastTcmMs = nowMs;
+            tcmTick++;
+            await this.transport.send("ATSH 7E1", 1500);
+            await this.transport.send("ATCRA 7E9", 1500);
+
+            const sRes = await sendValidated(this.transport, "22 38 08", 0x62, p => validateUds22(0x38, 0x08, p), this.debug);
+            this.debug.tcmRawSamples.lastRaw.selector = sRes.raw;
+            cmdCount++;
+            if (sRes.payload[0] === 0x62 && sRes.payload.length >= 4) {
+              const b = sRes.payload[3];
+              const sHex = b.toString(16).toUpperCase().padStart(2, "0");
+              if (!this.debug.tcmRawSamples.selectorHexes.includes(sHex)) this.debug.tcmRawSamples.selectorHexes.push(sHex);
+              this.live.selector = SELECTOR_MAP[b] || ("0x" + sHex);
+              this.stats.selectorsUsed.add(this.live.selector);
+            }
+
+            if (tcmTick === 1 || tcmTick % 2 === 0 || this.transport.fastTest) {
+              const tRes = await sendValidated(this.transport, "22 21 04", 0x62, p => validateUds22(0x21, 0x04, p), this.debug);
+              this.debug.tcmRawSamples.lastRaw.atf = tRes.raw;
+              cmdCount++;
+              if (tRes.payload[0] === 0x62 && tRes.payload.length >= 4) {
+                const rawByte = tRes.payload[3];
+                const rawHex = rawByte.toString(16).toUpperCase().padStart(2, "0");
+                if (this.debug.tcmRawSamples.atfFirstHex == null) this.debug.tcmRawSamples.atfFirstHex = rawHex;
+                if (this.debug.tcmRawSamples.atfMaxHex == null || rawByte > parseInt(this.debug.tcmRawSamples.atfMaxHex, 16)) {
+                  this.debug.tcmRawSamples.atfMaxHex = rawHex;
+                }
+                const tc = rawByte - 40;
+                this.live.tcmTempC = tc;
+                if (this.stats.tcmTempMax == null || tc > this.stats.tcmTempMax) this.stats.tcmTempMax = tc;
+              }
+            }
+
+            // ponytail: Temporary 3-DID 210C/210E/210F capture until next drive confirms which DID encodes S (Sport) and E (Eco) modes
+            const snap = { spd: this.live.speedKmh, rpm: this.live.rpm, sel: this.live.selector, estG: this.live.gear };
+            for (const did of ["210C", "210E", "210F"]) {
+              const hi = parseInt(did.slice(0, 2), 16);
+              const lo = parseInt(did.slice(2, 4), 16);
+              const dRes = await sendValidated(this.transport, `22 ${did.slice(0, 2)} ${did.slice(2, 4)}`, 0x62, p => validateUds22(hi, lo, p), this.debug);
+              cmdCount++;
+              if (dRes.payload[0] === 0x62 && dRes.payload.length >= 4) {
+                const hexStr = dRes.payload.slice(3).map(b => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
+                if (!this.debug.tcmRawSamples.didHexes[did]) this.debug.tcmRawSamples.didHexes[did] = [];
+                if (this.debug.tcmRawSamples.didHexes[did].length < 30 && !this.debug.tcmRawSamples.didHexes[did].includes(hexStr)) {
+                  this.debug.tcmRawSamples.didHexes[did].push(hexStr);
+                }
+                snap[`d${did}`] = hexStr;
+              }
+            }
+            const snaps = this.debug.tcmRawSamples.movingSnapshots;
+            const prev = snaps[snaps.length - 1];
+            const changed = !prev || prev.sel !== snap.sel || ["d210C", "d210E", "d210F"].some(k => prev[k] !== snap[k]);
+            if (changed && snaps.length < 20) snaps.push(snap);
+
+            await this.transport.send("ATSH 7E0", 1500);
+            await this.transport.send("ATCRA 7E8", 1500);
+          }
 
           if (this.transport.simDone || (this.transport.fastTest && cycle >= 40)) {
             this.running = false;
@@ -1614,8 +1616,8 @@
           this.debug.endScanRaw.tcm190209 = tUdsRaw;
           endScan.tcm.uds = parseUdsDtcs(extractIsoTpPayload(tUdsRaw, 0x59));
 
-          // Fast 8-DID read-only check on 2109..2110 block
-          for (const did of ["2109", "210A", "210B", "210C", "210D", "210E", "210F", "2110"]) {
+          // Fast 8-DID read-only check on 2111..2118 block
+          for (const did of ["2111", "2112", "2113", "2114", "2115", "2116", "2117", "2118"]) {
             const hi = parseInt(did.slice(0, 2), 16);
             const lo = parseInt(did.slice(2, 4), 16);
             const pRaw = await this.transport.send(`22 ${did.slice(0, 2)} ${did.slice(2, 4)}`, 1200);
@@ -2472,7 +2474,8 @@
       assert(trip.debug.tcmRawSamples.atfFirstHex != null, "tcmRawSamples.atfFirstHex missing");
       assert(trip.debug.tcmRawSamples.movingSnapshots.length >= 2, "tcmRawSamples.movingSnapshots should have >= 2");
       assert(trip.stats.tcmTempMax > 50, "tcmTempMax should be > 50");
-      assert(trip.debug.tcmDidProbe.positiveDids.some(d => d.did === "210A"), "tcmDidProbe missing 210A");
+      assert((trip.debug.tcmRawSamples.didHexes["210F"] || []).length >= 1, "tcmRawSamples.didHexes[210F] missing");
+      assert(trip.debug.tcmDidProbe.positiveDids.some(d => d.did === "2112"), "tcmDidProbe missing 2112");
       assert(trip.endScan.ecuMemory?.warmupsSinceClear === 42, "ecuMemory.warmupsSinceClear failed");
       assert(trip.endScan.ecuMemory?.distSinceClearKm === 1500, "ecuMemory.distSinceClearKm failed");
       assert((trip.endScan.ecuMemory?.dtcContext?.["002EB2"]?.extHex || "").includes("59 06"), "ecuMemory dtcContext 002EB2 missing 59 06");
