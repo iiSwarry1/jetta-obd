@@ -1,0 +1,1152 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Jetta 2020 — Sonda OBD-II / UDS (Etapa 0)</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0e14;
+    --card: #131822;
+    --border: #232b3a;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #3b82f6;
+    --accent-hover: #2563eb;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --bad: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 16px 14px 48px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.45;
+  }
+  .wrap { max-width: 680px; margin: 0 auto; }
+  h1 { font-size: 1.25rem; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 0.9rem; margin: 0 0 14px; }
+  .banner {
+    display: none;
+    background: #2b1d0a;
+    border: 1px solid #854d0e;
+    color: #fde68a;
+    padding: 12px;
+    border-radius: 10px;
+    font-size: 0.9rem;
+    margin-bottom: 14px;
+  }
+  .banner.show { display: block; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px;
+    margin-bottom: 12px;
+  }
+  .btn-stack { display: flex; flex-direction: column; gap: 10px; }
+  .btn-row { display: flex; gap: 10px; flex-wrap: wrap; }
+  button {
+    min-height: 48px;
+    padding: 12px 16px;
+    border: 0;
+    border-radius: 10px;
+    font-size: 1rem;
+    font-weight: 600;
+    cursor: pointer;
+    color: #fff;
+    background: var(--accent);
+    flex: 1;
+  }
+  button:hover:not(:disabled) { background: var(--accent-hover); }
+  button.secondary { background: #212938; color: var(--text); border: 1px solid var(--border); }
+  button.secondary:hover:not(:disabled) { background: #2b3548; }
+  button.success { background: #15803d; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .progress-wrap {
+    margin-top: 12px;
+    background: #090c11;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    height: 10px;
+    overflow: hidden;
+  }
+  .progress-bar {
+    height: 100%;
+    width: 0%;
+    background: var(--accent);
+    transition: width 0.2s ease;
+  }
+  .status-line {
+    font-size: 0.9rem;
+    color: var(--muted);
+    margin-top: 8px;
+    min-height: 1.3em;
+  }
+  .log {
+    margin-top: 10px;
+    background: #07090d;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.78rem;
+    max-height: 180px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    color: #b5c0cd;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+  }
+  .stat {
+    background: #0d1118;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px;
+  }
+  .stat .k { font-size: 0.78rem; color: var(--muted); }
+  .stat .v { font-size: 1rem; font-weight: 700; margin-top: 2px; word-break: break-word; }
+  .badges { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .badge {
+    font-size: 0.8rem;
+    font-weight: 600;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: #1b2230;
+    color: var(--muted);
+  }
+  .badge.ok { background: #0c2917; border-color: #166534; color: #86efac; }
+  .badge.warn { background: #2b1d0a; border-color: #854d0e; color: #fde68a; }
+  textarea {
+    width: 100%;
+    min-height: 220px;
+    margin-top: 10px;
+    padding: 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: #07090d;
+    color: #cbd5e1;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.76rem;
+    resize: vertical;
+  }
+  .toast {
+    display: inline-block;
+    margin-left: 8px;
+    font-size: 0.85rem;
+    color: #86efac;
+  }
+  .hidden { display: none; }
+  .autotest-box {
+    margin-bottom: 12px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    font-weight: 700;
+    font-size: 0.9rem;
+    border: 1px solid var(--border);
+  }
+  .autotest-pass { background: #0c2917; border-color: #166534; color: #86efac; }
+  .autotest-fail { background: #2d0e12; border-color: #991b1b; color: #fca5a5; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Jetta 2020 — Sonda OBD-II / UDS (Etapa 0)</h1>
+  <p class="sub">Diagnoză strict read-only pentru 1.4 TSI (7E0), cutie Aisin 09S (7E1) și module MQB pe loc (0 km/h).</p>
+
+  <div id="autotestBanner" class="autotest-box hidden"></div>
+
+  <div id="bleWarn" class="banner">
+    Bluetooth Web (<code>navigator.bluetooth</code>) nu este disponibil în acest browser.
+    Deschide acest link în aplicația <strong>Bluefy</strong> pe iPhone sau în <strong>Chrome / Edge</strong> pe Windows.
+    Poți testa acum tot fluxul folosind <strong>Mod Simulator</strong>.
+  </div>
+
+  <div class="card">
+    <div class="btn-stack">
+      <button id="btnBle">Conectează ELM327 (Bluetooth)</button>
+      <button id="btnSim" class="secondary">Rulează în Mod Simulator (fără mașină)</button>
+    </div>
+    <div class="progress-wrap"><div id="progressBar" class="progress-bar"></div></div>
+    <div id="statusLine" class="status-line">Pregătit. Pornește motorul, stai pe loc (P / 0 km/h) și conectează adaptorul.</div>
+    <div id="logBox" class="log">Jurnal pregătit...</div>
+  </div>
+
+  <div id="summaryCard" class="card hidden">
+    <h2 style="font-size:1.05rem;margin:0 0 10px;">Rezumat sondă</h2>
+    <div id="summaryGrid" class="grid"></div>
+    <div id="moduleBadges" class="badges"></div>
+  </div>
+
+  <div id="jsonCard" class="card hidden">
+    <div class="btn-row">
+      <button id="btnCopy" class="success">Copiază JSON</button>
+      <button id="btnDownload" class="secondary">Descarcă JSON</button>
+    </div>
+    <div id="copyToast" class="toast"></div>
+    <textarea id="jsonOut" readonly aria-label="Rezultat JSON"></textarea>
+  </div>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  const KNOWN_SERVICES = [
+    "0000fff0-0000-1000-8000-00805f9b34fb",
+    "0000ffe0-0000-1000-8000-00805f9b34fb",
+    "000018f0-0000-1000-8000-00805f9b34fb",
+    "e7810a71-73ae-499d-8c15-faa9aef0c3f2",
+    "49535343-fe7d-4ae5-8fa9-9fafd205e455",
+    "6e400001-b5a3-f393-e0a9-e50e24dcca9e",
+    "0000ffb0-0000-1000-8000-00805f9b34fb"
+  ];
+  const SKIP_SERVICES = new Set([
+    "00001800-0000-1000-8000-00805f9b34fb",
+    "00001801-0000-1000-8000-00805f9b34fb",
+    "0000180a-0000-1000-8000-00805f9b34fb"
+  ]);
+
+  const LIVE_PIDS = [
+    "0101", "0104", "0105", "0106", "0107", "010B", "010C", "010D",
+    "010E", "010F", "0111", "0123", "0133", "0142", "015C", "015E"
+  ];
+
+  const TCM_DIDS = [
+    "10 08", "11 B3", "11 B4", "11 B5", "18 55", "18 56", "18 57",
+    "1E 12", "1E 14", "1E 16", "1E 1C", "1E 22", "1E 2C",
+    "20 06", "20 07", "20 08", "20 09", "20 10",
+    "38 07", "38 08", "38 0A",
+    "F4 05", "F4 0C", "F4 0D", "F4 5C"
+  ];
+
+  const EXTRA_MODULES = [
+    { key: "ABS_ESP", tx: "713", rx: "77D" },
+    { key: "Airbag_SRS", tx: "715", rx: "77F" },
+    { key: "EPS_Steering", tx: "712", rx: "77C" },
+    { key: "Gateway_Battery", tx: "710", rx: "77A" },
+    { key: "Instrument_Cluster", tx: "714", rx: "77E" }
+  ];
+
+  // ---------------- Pure ELM / ISO-TP / UDS Helpers ----------------
+
+  function cleanElmResponse(raw) {
+    return String(raw || "")
+      .replace(/\0/g, "")
+      .replace(/\r/g, "\n")
+      .split("\n")
+      .map(s => s.replace(/>/g, "").trim())
+      .filter(s => s && !/^SEARCHING\.{0,3}$/i.test(s));
+  }
+
+  function isNoData(raw) {
+    const up = String(raw || "").toUpperCase();
+    return up.includes("NO DATA") || up.includes("UNABLE TO CONNECT") ||
+           up.includes("CAN ERROR") || up.includes("BUS INIT") ||
+           up.includes("STOPPED") || up.trim() === "" || up.trim() === "?";
+  }
+
+  function extractRespondingHeaders(raw) {
+    const lines = cleanElmResponse(raw);
+    const headers = new Set();
+    for (const line of lines) {
+      const m = line.match(/^([0-9A-Fa-f]{3})\s+/);
+      if (m) headers.add(m[1].toUpperCase());
+    }
+    return Array.from(headers);
+  }
+
+  function parseHexTokens(str) {
+    return str.trim().split(/\s+/).filter(t => /^[0-9A-Fa-f]{2}$/.test(t)).map(t => parseInt(t, 16));
+  }
+
+  function extractIsoTpPayload(raw, expectedServiceByte) {
+    const lines = cleanElmResponse(raw);
+    if (!lines.length || isNoData(raw)) return [];
+
+    // Group lines by optional 3-hex CAN header so multi-ECU responses stay separated.
+    const groups = new Map();
+    let currentHeader = "DEFAULT";
+    for (const line of lines) {
+      const hm = line.match(/^([0-9A-Fa-f]{3})\s+(.*)$/);
+      let hdr = currentHeader;
+      let rest = line;
+      if (hm) {
+        hdr = hm[1].toUpperCase();
+        rest = hm[2].trim();
+        currentHeader = hdr;
+      }
+      if (!groups.has(hdr)) groups.set(hdr, []);
+      groups.get(hdr).push(rest);
+    }
+
+    const candidates = [];
+    for (const [, grpLines] of groups) {
+      const assembled = assembleIsoTpGroup(grpLines);
+      if (assembled.length) candidates.push(assembled);
+    }
+
+    if (!candidates.length) return [];
+    if (expectedServiceByte != null) {
+      const match = candidates.find(arr => arr[0] === expectedServiceByte);
+      if (match) return match;
+    }
+    return candidates[0];
+  }
+
+  function assembleIsoTpGroup(grpLines) {
+    // Format B: ELM formatted multi-frame ("014" + "0: 49 02..." + "1: ...")
+    if (grpLines.some(l => /^[0-9A-Fa-f]+:\s*/.test(l))) {
+      let expectedLen = null;
+      const bytes = [];
+      for (const l of grpLines) {
+        if (/^[0-9A-Fa-f]{3}$/.test(l)) {
+          expectedLen = parseInt(l, 16);
+          continue;
+        }
+        const fm = l.match(/^[0-9A-Fa-f]+:\s*(.*)$/);
+        if (fm) bytes.push(...parseHexTokens(fm[1]));
+      }
+      return expectedLen != null ? bytes.slice(0, expectedLen) : bytes;
+    }
+
+    // Format A: Raw CAN PCI frames ("06 41 00 ..." or "10 14 49 02 ..." + "21 ...")
+    const tokensList = grpLines.map(parseHexTokens).filter(t => t.length > 0);
+    if (!tokensList.length) return [];
+
+    const first = tokensList[0];
+    const pciType = first[0] & 0xF0;
+
+    // Raw single-frame: first byte 0x01..0x07 equals payload length <= tokens.length - 1
+    if (pciType === 0x00 && first[0] > 0 && first[0] <= 7 && first[0] <= first.length - 1) {
+      return first.slice(1, 1 + first[0]);
+    }
+
+    // Raw multi-frame: First Frame 0x1X LL ... followed by Consecutive Frames 0x2X ...
+    if (pciType === 0x10 && first.length >= 3) {
+      const totalLen = ((first[0] & 0x0F) << 8) | first[1];
+      const out = first.slice(2);
+      for (let i = 1; i < tokensList.length; i++) {
+        const cf = tokensList[i];
+        if ((cf[0] & 0xF0) === 0x20) out.push(...cf.slice(1));
+      }
+      return out.slice(0, totalLen);
+    }
+
+    // Fallback: already unwrapped payload bytes (e.g. ATH0)
+    return tokensList.flat();
+  }
+
+  function decodePidBitmap(bytes, basePid) {
+    if (!bytes || bytes.length < 6 || bytes[0] !== 0x41 || bytes[1] !== basePid) {
+      return { pids: [], hasMore: false };
+    }
+    const pids = [];
+    for (let byteIdx = 0; byteIdx < 4; byteIdx++) {
+      const b = bytes[2 + byteIdx];
+      for (let bit = 7; bit >= 0; bit--) {
+        if ((b >> bit) & 1) {
+          const pidNum = basePid + byteIdx * 8 + (8 - bit);
+          pids.push("01" + pidNum.toString(16).toUpperCase().padStart(2, "0"));
+        }
+      }
+    }
+    const hasMore = (bytes[5] & 0x01) === 1;
+    return { pids, hasMore };
+  }
+
+  function decodeAsciiFromUds(bytes, prefixLen = 3) {
+    if (!bytes || bytes.length <= prefixLen) return null;
+    const chars = bytes.slice(prefixLen)
+      .filter(b => b >= 0x20 && b <= 0x7E)
+      .map(b => String.fromCharCode(b));
+    const txt = chars.join("").trim();
+    return txt || null;
+  }
+
+  function decodeVin(bytes) {
+    if (!bytes || bytes.length < 5 || bytes[0] !== 0x49 || bytes[1] !== 0x02) return null;
+    // Standard OBD 09 02 payload: 49 02 <NODI=01> <17 ASCII bytes>
+    const start = bytes[2] <= 0x05 ? 3 : 2;
+    const vin = bytes.slice(start)
+      .filter(b => b >= 0x30 && b <= 0x5A)
+      .map(b => String.fromCharCode(b))
+      .join("");
+    return vin.length >= 11 ? vin : null;
+  }
+
+  function decodeMode01Sample(pidHex, bytes) {
+    const pid = parseInt(pidHex.slice(2), 16);
+    if (!bytes || bytes.length < 3 || bytes[0] !== 0x41 || bytes[1] !== pid) return null;
+    const a = bytes[2], b = bytes[3] ?? 0;
+    switch (pidHex.toUpperCase()) {
+      case "0104": return { key: "loadPct", val: +((a * 100) / 255).toFixed(1) };
+      case "0105": return { key: "coolantC", val: a - 40 };
+      case "0106": return { key: "stftPct", val: +(((a - 128) * 100) / 128).toFixed(1) };
+      case "0107": return { key: "ltftPct", val: +(((a - 128) * 100) / 128).toFixed(1) };
+      case "010B": return { key: "mapKpa", val: a };
+      case "010C": return { key: "rpm", val: +((256 * a + b) / 4).toFixed(0) };
+      case "010D": return { key: "speedKmh", val: a };
+      case "010F": return { key: "iatC", val: a - 40 };
+      case "0111": return { key: "throttlePct", val: +((a * 100) / 255).toFixed(1) };
+      case "0123": return { key: "railPressureKpa", val: (256 * a + b) * 10 };
+      case "0133": return { key: "baroKpa", val: a };
+      case "0142": return { key: "ecuVoltageV", val: +((256 * a + b) / 1000).toFixed(2) };
+      case "015C": return { key: "oilTempC", val: a - 40 };
+      default: return null;
+    }
+  }
+
+  function parseObdDtcs(bytes, expectedSvc) {
+    if (!bytes || bytes.length < 2 || bytes[0] !== expectedSvc) return [];
+    const dtcs = [];
+    // SAE J1979 Mode 03/07/0A CAN format: [svc, count, B1, B2, ...] or pairs directly
+    const start = (bytes.length - 1) % 2 === 1 ? 2 : 1;
+    const prefixes = ["P", "C", "B", "U"];
+    for (let i = start; i + 1 < bytes.length; i += 2) {
+      const b1 = bytes[i], b2 = bytes[i + 1];
+      if (b1 === 0 && b2 === 0) continue;
+      const p = prefixes[(b1 >> 6) & 0x03];
+      const d1 = (b1 >> 4) & 0x03;
+      const d2 = b1 & 0x0F;
+      const d3 = (b2 >> 4) & 0x0F;
+      const d4 = b2 & 0x0F;
+      dtcs.push(`${p}${d1}${d2.toString(16)}${d3.toString(16)}${d4.toString(16)}`.toUpperCase());
+    }
+    return dtcs;
+  }
+
+  function parseUdsDtcs(bytes) {
+    if (!bytes || bytes.length < 3 || bytes[0] !== 0x59 || bytes[1] !== 0x02) return [];
+    const out = [];
+    // 59 02 <availabilityMask> [DTC_H, DTC_M, DTC_L, status] * N
+    for (let i = 3; i + 3 < bytes.length; i += 4) {
+      const code = ((bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2])
+        .toString(16).toUpperCase().padStart(6, "0");
+      const status = bytes[i + 3].toString(16).toUpperCase().padStart(2, "0");
+      out.push({ code, status });
+    }
+    return out;
+  }
+
+  function toHex(bytes) {
+    return bytes.map(b => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
+  }
+
+  // ---------------- Transport Abstraction ----------------
+
+  function createCommandQueue(sendRawFn) {
+    let chain = Promise.resolve();
+    return function enqueue(cmd, timeoutMs = 3500) {
+      const run = chain.then(() => sendRawFn(cmd, timeoutMs));
+      chain = run.catch(() => {});
+      return run;
+    };
+  }
+
+  class BleElmTransport {
+    constructor() {
+      this.name = "ELM327 BLE";
+      this.type = "ble";
+      this.bleInfo = { deviceName: null, selectedService: null, txChar: null, rxChar: null, services: [] };
+      this.device = null;
+      this.rxChar = null;
+      this.txChar = null;
+      this.rxBuffer = "";
+      this.pending = null;
+      this.decoder = new TextDecoder("utf-8");
+      this.encoder = new TextEncoder();
+      this.enqueue = createCommandQueue((cmd, ms) => this._sendSingle(cmd, ms));
+    }
+
+    async connect(log) {
+      if (!navigator.bluetooth) {
+        throw new Error("Web Bluetooth nu este suportat în acest browser.");
+      }
+      log("Deschid selectorul Bluetooth...");
+      this.device = await navigator.bluetooth.requestDevice({
+        acceptAllDevices: true,
+        optionalServices: KNOWN_SERVICES
+      });
+      this.bleInfo.deviceName = this.device.name || "(fără nume)";
+      log(`Conectare GATT la ${this.bleInfo.deviceName}...`);
+      const server = await this.device.gatt.connect();
+
+      let services = [];
+      try {
+        services = await server.getPrimaryServices();
+      } catch (_) {
+        services = [];
+      }
+      if (!services.length) {
+        log("getPrimaryServices() gol/blocat; sondez UUID-urile cunoscute...");
+        for (const uuid of KNOWN_SERVICES) {
+          try {
+            const s = await server.getPrimaryService(uuid);
+            if (s) services.push(s);
+          } catch (_) {}
+        }
+      }
+      if (!services.length) {
+        throw new Error("Nu am găsit niciun serviciu GATT BLE compatibil pe adaptor.");
+      }
+
+      const candidates = [];
+      for (const svc of services) {
+        const svcUuid = svc.uuid.toLowerCase();
+        const svcRecord = { uuid: svcUuid, characteristics: [] };
+        let chars = [];
+        try {
+          chars = await svc.getCharacteristics();
+        } catch (err) {
+          svcRecord.error = err.message;
+        }
+        let notifyChar = null;
+        let writeChar = null;
+        for (const ch of chars) {
+          const p = ch.properties;
+          svcRecord.characteristics.push({
+            uuid: ch.uuid.toLowerCase(),
+            notify: !!p.notify,
+            indicate: !!p.indicate,
+            write: !!p.write,
+            writeWithoutResponse: !!p.writeWithoutResponse,
+            read: !!p.read
+          });
+          if (!notifyChar && (p.notify || p.indicate)) notifyChar = ch;
+          if (!writeChar && (p.writeWithoutResponse || p.write)) writeChar = ch;
+        }
+        this.bleInfo.services.push(svcRecord);
+        if (!SKIP_SERVICES.has(svcUuid) && notifyChar && writeChar) {
+          candidates.push({ svcUuid, notifyChar, writeChar, known: KNOWN_SERVICES.includes(svcUuid) });
+        }
+      }
+
+      candidates.sort((a, b) => Number(b.known) - Number(a.known));
+      if (!candidates.length) {
+        throw new Error("Adaptorul nu expune caracteristici Notify + Write compatibile.");
+      }
+      const chosen = candidates[0];
+      this.bleInfo.selectedService = chosen.svcUuid;
+      this.bleInfo.rxChar = chosen.notifyChar.uuid.toLowerCase();
+      this.bleInfo.txChar = chosen.writeChar.uuid.toLowerCase();
+      this.rxChar = chosen.notifyChar;
+      this.txChar = chosen.writeChar;
+
+      this._onNotify = ev => {
+        const chunk = this.decoder.decode(ev.target.value, { stream: true });
+        this.rxBuffer += chunk.replace(/\0/g, "");
+        if (this.pending && this.rxBuffer.includes(">")) {
+          const idx = this.rxBuffer.indexOf(">");
+          const full = this.rxBuffer.slice(0, idx);
+          this.rxBuffer = this.rxBuffer.slice(idx + 1);
+          const p = this.pending;
+          this.pending = null;
+          clearTimeout(p.timer);
+          p.resolve(full.trim());
+        }
+      };
+
+      await this.rxChar.startNotifications();
+      this.rxChar.addEventListener("characteristicvaluechanged", this._onNotify);
+      log(`BLE OK: ${chosen.svcUuid} (RX ${this.bleInfo.rxChar}, TX ${this.bleInfo.txChar})`);
+    }
+
+    send(cmd, timeoutMs = 3500) {
+      return this.enqueue(cmd, timeoutMs);
+    }
+
+    async _sendSingle(cmd, timeoutMs) {
+      if (!this.txChar || !this.device?.gatt?.connected) {
+        throw new Error("Conexiunea BLE a fost întreruptă.");
+      }
+      this.rxBuffer = "";
+      const payload = this.encoder.encode(cmd + "\r");
+
+      return new Promise(async (resolve, reject) => {
+        const timer = setTimeout(() => {
+          if (this.pending) {
+            const partial = this.rxBuffer.trim();
+            this.pending = null;
+            this.rxBuffer = "";
+            resolve(partial || "NO DATA (TIMEOUT)");
+          }
+        }, timeoutMs);
+        this.pending = { resolve, reject, timer };
+
+        try {
+          for (let i = 0; i < payload.length; i += 20) {
+            const slice = payload.slice(i, i + 20);
+            if (this.txChar.properties.writeWithoutResponse && this.txChar.writeValueWithoutResponse) {
+              await this.txChar.writeValueWithoutResponse(slice);
+            } else if (this.txChar.writeValueWithResponse) {
+              await this.txChar.writeValueWithResponse(slice);
+            } else {
+              await this.txChar.writeValue(slice);
+            }
+          }
+        } catch (err) {
+          clearTimeout(timer);
+          this.pending = null;
+          reject(err);
+        }
+      });
+    }
+
+    async disconnect() {
+      try {
+        if (this.rxChar && this._onNotify) {
+          this.rxChar.removeEventListener("characteristicvaluechanged", this._onNotify);
+          await this.rxChar.stopNotifications().catch(() => {});
+        }
+      } catch (_) {}
+      try {
+        if (this.device?.gatt?.connected) this.device.gatt.disconnect();
+      } catch (_) {}
+    }
+  }
+
+  class SimElmTransport {
+    constructor(opts = {}) {
+      this.name = "Simulator VW Jetta 2020 1.4 TSI";
+      this.type = "simulator";
+      this.delayMs = opts.delayMs ?? 12;
+      this.mockSpeedKmh = opts.mockSpeedKmh ?? 0;
+      this.bleInfo = {
+        deviceName: "SIM-OBDII-BLE",
+        selectedService: KNOWN_SERVICES[0],
+        txChar: "0000fff2-0000-1000-8000-00805f9b34fb",
+        rxChar: "0000fff1-0000-1000-8000-00805f9b34fb",
+        services: []
+      };
+      this.header = "7DF";
+      this.cra = null;
+      this.protocol = "0";
+      this.enqueue = createCommandQueue((cmd, ms) => this._sendSingle(cmd, ms));
+    }
+
+    send(cmd, timeoutMs = 3500) {
+      return this.enqueue(cmd, timeoutMs);
+    }
+
+    async _sendSingle(cmd) {
+      if (this.delayMs > 0) {
+        await new Promise(r => setTimeout(r, this.delayMs));
+      }
+      const c = cmd.trim().toUpperCase().replace(/\s+/g, " ");
+      const compact = c.replace(/\s+/g, "");
+
+      if (c === "ATZ") { this.header = "7DF"; this.cra = null; return "ELM327 v1.5 (SIM)"; }
+      if (/^AT(E0|L0|S1|H1|CAF1|CFC1)$/.test(c)) return "OK";
+      if (c === "ATSP0") { this.protocol = "6"; return "OK"; }
+      if (c === "ATSP6") { this.protocol = "6"; return "OK"; }
+      if (c === "ATI") return "ELM327 v1.5";
+      if (c === "AT@1") return "OBDII to RS232 Interpreter (SIM)";
+      if (c === "ATRV") return "14.2V";
+      if (c === "ATDP") return "AUTO, ISO 15765-4 (CAN 11/500)";
+      if (c === "ATDPN") return "A6";
+      if (c.startsWith("ATSH ")) { this.header = c.slice(5).trim(); return "OK"; }
+      if (c === "ATCRA") { this.cra = null; return "OK"; }
+      if (c.startsWith("ATCRA ")) { this.cra = c.slice(6).trim(); return "OK"; }
+
+      return this._respondCan(compact);
+    }
+
+    _respondCan(compact) {
+      const h = this.header;
+      // Broadcast 7DF
+      if (h === "7DF" && compact === "0100") {
+        return "7E8 06 41 00 BE 3F A8 13\n7E9 06 41 00 98 18 00 01";
+      }
+
+      // Engine 7E0 -> 7E8
+      if (h === "7E0" || h === "7DF") {
+        const map = {
+          "0100": "7E8 06 41 00 BE 3F A8 13",
+          "0120": "7E8 06 41 20 A0 02 20 01",
+          "0140": "7E8 06 41 40 40 00 00 11",
+          "0160": "7E8 06 41 60 00 00 00 00",
+          "0101": "7E8 06 41 01 00 07 65 00",
+          "0104": "7E8 03 41 04 38",
+          "0105": "7E8 03 41 05 82",
+          "0106": "7E8 03 41 06 82",
+          "0107": "7E8 03 41 07 84",
+          "010B": "7E8 03 41 0B 26",
+          "010C": "7E8 04 41 0C 0B E0",
+          "010D": `7E8 03 41 0D ${this.mockSpeedKmh.toString(16).toUpperCase().padStart(2, "0")}`,
+          "010E": "7E8 03 41 0E 8E",
+          "010F": "7E8 03 41 0F 42",
+          "0111": "7E8 03 41 11 22",
+          "0123": "7E8 04 41 23 02 1C",
+          "0133": "7E8 03 41 33 64",
+          "0142": "7E8 04 41 42 37 78",
+          "015C": "7E8 03 41 5C 84",
+          "015E": "7E8 04 41 5E 00 50",
+          "010C0D0B04": "7E8 10 09 41 0C 0B E0 0D 00\n7E8 21 0B 26 04 38",
+          "03": "7E8 02 43 00",
+          "07": "7E8 02 47 00",
+          "0A": "7E8 02 4A 00",
+          "0600": "7E8 06 46 00 C0 00 00 01",
+          "06A1": "7E8 06 46 A1 0B 00 00 00",
+          "06A2": "7E8 06 46 A2 0B 00 00 00",
+          "06A3": "7E8 06 46 A3 0B 00 00 00",
+          "06A4": "7E8 06 46 A4 0B 00 00 00",
+          "06A5": "NO DATA",
+          "0902": "7E8 014\n7E8 0: 49 02 01 33 56 57\n7E8 1: 43 35 37 42 55 38 4C\n7E8 2: 4D 30 31 32 33 34 35",
+          "22F187": "7E8 10 0E 62 F1 87 30 34 45\n7E8 21 39 30 36 30 32 37 46\n7E8 22 52",
+          "22F189": "7E8 07 62 F1 89 39 31 34 32",
+          "22F197": "7E8 10 0C 62 F1 97 31 2E 34\n7E8 21 20 54 53 49 20 44 47",
+          "190209": "7E8 03 59 02 FF"
+        };
+        return map[compact] || "NO DATA";
+      }
+
+      // Transmission 7E1 -> 7E9 (Aisin 09S)
+      if (h === "7E1") {
+        const map = {
+          "0100": "7E9 06 41 00 98 18 00 01",
+          "03": "7E9 02 43 00",
+          "07": "7E9 02 47 00",
+          "22F187": "7E9 10 0E 62 F1 87 30 39 53\n7E9 21 39 32 37 31 35 38 42",
+          "22F189": "7E9 07 62 F1 89 31 30 34 35",
+          "22F197": "7E9 10 0B 62 F1 97 41 49 53\n7E9 21 49 4E 20 30 39 53",
+          "190209": "7E9 03 59 02 FF",
+          "221E12": "7E9 05 62 1E 12 03 18",
+          "223807": "7E9 04 62 38 07 04",
+          "22F405": "7E9 04 62 F4 05 7A"
+        };
+        if (map[compact]) return map[compact];
+        if (compact.startsWith("22")) return `7E9 03 7F 22 31`;
+        return "NO DATA";
+      }
+
+      // VW MQB Extra Modules
+      const modMap = {
+        "713": { rx: "77D", pn: "35 51 30 36 31 34 35 31 37", name: "45 53 43 20 4D 51 42" }, // 5Q0614517 / ESC MQB
+        "715": { rx: "77F", pn: "35 51 30 39 35 39 36 35 35", name: "41 69 72 62 61 67" },       // 5Q0959655 / Airbag
+        "712": { rx: "77C", pn: "35 51 30 39 30 39 31 34 34", name: "45 50 53 5F 4D 51 42" },    // 5Q0909144 / EPS_MQB
+        "710": { rx: "77A", pn: "33 51 30 39 30 37 35 33 30", name: "47 61 74 65 77 61 79" },    // 3Q0907530 / Gateway
+        "714": { rx: "77E", pn: "35 47 31 39 32 30 37 34 31", name: "4B 4F 4D 42 49" }           // 5G1920741 / KOMBI
+      };
+      if (modMap[h]) {
+        const m = modMap[h];
+        if (compact === "22F187") {
+          const b = parseHexTokens(m.pn);
+          return `${m.rx} 10 ${(3 + b.length).toString(16).toUpperCase().padStart(2, "0")} 62 F1 87 ${toHex(b.slice(0, 3))}\n${m.rx} 21 ${toHex(b.slice(3))}`;
+        }
+        if (compact === "22F197") {
+          const b = parseHexTokens(m.name);
+          return `${m.rx} 10 ${(3 + b.length).toString(16).toUpperCase().padStart(2, "0")} 62 F1 97 ${toHex(b.slice(0, 3))}\n${m.rx} 21 ${toHex(b.slice(3))}`;
+        }
+        if (compact === "190209") return `${m.rx} 03 59 02 FF`;
+      }
+      return "NO DATA";
+    }
+
+    async disconnect() {}
+  }
+
+  // ---------------- Strictly Read-Only Probe Sequence ----------------
+
+  async function runProbe(transport, onProgress = () => {}) {
+    const startTs = Date.now();
+    const report = {
+      probeVersion: "0.1",
+      timestampIso: new Date().toISOString(),
+      transport: { type: transport.type, name: transport.name, bleInfo: transport.bleInfo },
+      adapter: {},
+      engine: { broadcastHeaders: [], supportedPids: [], liveRaw: {}, parsed: {}, dtcs: {}, misfireMode06: {}, uds: {} },
+      tcm: { responded: false, positiveDids: [], negativeOrEmptyDids: {} },
+      extraModules: {}
+    };
+
+    const step = (pct, msg) => onProgress(pct, msg);
+
+    try {
+      // Phase 1: Adapter Init & Info
+      step(5, "Inițializez adaptorul (ATZ)...");
+      report.adapter.atz = await transport.send("ATZ", 5000);
+      for (const cmd of ["ATE0", "ATL0", "ATS1", "ATH1", "ATCAF1", "ATCFC1", "ATSP0"]) {
+        await transport.send(cmd);
+      }
+      report.adapter.ati = await transport.send("ATI");
+      report.adapter.atDesc = await transport.send("AT@1");
+      report.adapter.voltageRaw = await transport.send("ATRV");
+      report.adapter.protocol = await transport.send("ATDP");
+      report.adapter.protocolNum = await transport.send("ATDPN");
+
+      step(14, "Verific comunicarea CAN (7DF 0100)...");
+      await transport.send("ATSH 7DF");
+      await transport.send("ATCRA");
+      let bcast0100 = await transport.send("0100", 5000);
+      if (isNoData(bcast0100)) {
+        await transport.send("ATSP6");
+        bcast0100 = await transport.send("0100", 5000);
+        report.adapter.atsp6Fallback = { used: true, raw: bcast0100 };
+        report.adapter.protocolAfterFallback = await transport.send("ATDP");
+      } else {
+        report.adapter.atsp6Fallback = { used: false };
+      }
+
+      // Phase 2: Engine (7E0 -> 7E8)
+      step(22, "Sondez Motorul (7E0) — PID-uri suportate...");
+      report.engine.broadcastHeaders = extractRespondingHeaders(bcast0100);
+      await transport.send("ATSH 7E0");
+      await transport.send("ATCRA 7E8");
+
+      const pidSet = new Set();
+      report.engine.bitmapRaw = {};
+      for (const base of [0x00, 0x20, 0x40, 0x60, 0x80]) {
+        const cmd = "01" + base.toString(16).toUpperCase().padStart(2, "0");
+        const raw = await transport.send(cmd);
+        report.engine.bitmapRaw[cmd] = raw;
+        const payload = extractIsoTpPayload(raw, 0x41);
+        const dec = decodePidBitmap(payload, base);
+        dec.pids.forEach(p => pidSet.add(p));
+        if (!dec.hasMore) break;
+      }
+      report.engine.supportedPids = Array.from(pidSet).sort();
+
+      step(34, "Citesc senzorii cheie 1.4 TSI...");
+      for (const pid of LIVE_PIDS) {
+        const raw = await transport.send(pid);
+        report.engine.liveRaw[pid] = raw;
+        const payload = extractIsoTpPayload(raw, 0x41);
+        const parsed = decodeMode01Sample(pid, payload);
+        if (parsed) report.engine.parsed[parsed.key] = parsed.val;
+      }
+
+      step(45, "Măsor viteza reală a adaptorului (10x RPM)...");
+      const t0 = performance.now();
+      for (let i = 0; i < 10; i++) {
+        await transport.send("010C");
+      }
+      const elapsedMs = Math.max(1, performance.now() - t0);
+      report.engine.benchmarkMs = +elapsedMs.toFixed(1);
+      report.engine.benchmarkHz = +(10000 / elapsedMs).toFixed(2);
+
+      const multiRaw = await transport.send("01 0C 0D 0B 04");
+      const multiPayload = extractIsoTpPayload(multiRaw, 0x41);
+      report.engine.multiPidTest = {
+        raw: multiRaw,
+        payloadHex: toHex(multiPayload),
+        multiPidSupported: multiPayload.length >= 9 && multiPayload[0] === 0x41 && multiPayload[1] === 0x0C
+      };
+
+      step(55, "Citesc erori motor, misfire Mode 06 și VIN...");
+      for (const [label, cmd, svc] of [["confirmed", "03", 0x43], ["pending", "07", 0x47], ["permanent", "0A", 0x4A]]) {
+        const raw = await transport.send(cmd);
+        const payload = extractIsoTpPayload(raw, svc);
+        report.engine.dtcs[label] = { raw, codes: parseObdDtcs(payload, svc) };
+      }
+      for (const mCmd of ["0600", "06A1", "06A2", "06A3", "06A4", "06A5"]) {
+        const raw = await transport.send(mCmd);
+        report.engine.misfireMode06[mCmd] = { raw, payloadHex: toHex(extractIsoTpPayload(raw, 0x46)) };
+      }
+      const vinRaw = await transport.send("0902", 4500);
+      report.engine.vinRaw = vinRaw;
+      report.engine.vin = decodeVin(extractIsoTpPayload(vinRaw, 0x49));
+
+      for (const [key, cmd, svc] of [
+        ["partNumber", "22 F1 87", 0x62],
+        ["swVersion", "22 F1 89", 0x62],
+        ["systemName", "22 F1 97", 0x62],
+        ["udsDtcs", "19 02 09", 0x59]
+      ]) {
+        const raw = await transport.send(cmd, 4500);
+        const payload = extractIsoTpPayload(raw, svc);
+        report.engine.uds[key] = {
+          raw,
+          payloadHex: toHex(payload),
+          text: svc === 0x62 ? decodeAsciiFromUds(payload) : undefined,
+          dtcs: svc === 0x59 ? parseUdsDtcs(payload) : undefined
+        };
+      }
+
+      // Phase 3: Transmission TCM (7E1 -> 7E9, Aisin 09S)
+      step(66, "Sondez Cutia Automată Aisin 09S (7E1)...");
+      await transport.send("ATSH 7E1");
+      await transport.send("ATCRA 7E9");
+
+      report.tcm.obd0100 = await transport.send("0100");
+      report.tcm.obd03 = await transport.send("03");
+      report.tcm.obd07 = await transport.send("07");
+
+      const tcmPnRaw = await transport.send("22 F1 87", 4500);
+      const tcmPnBytes = extractIsoTpPayload(tcmPnRaw, 0x62);
+      const tcmSwRaw = await transport.send("22 F1 89", 4500);
+      const tcmSwBytes = extractIsoTpPayload(tcmSwRaw, 0x62);
+      const tcmNameRaw = await transport.send("22 F1 97", 4500);
+      const tcmNameBytes = extractIsoTpPayload(tcmNameRaw, 0x62);
+      const tcmDtcRaw = await transport.send("19 02 09", 4500);
+      const tcmDtcBytes = extractIsoTpPayload(tcmDtcRaw, 0x59);
+
+      report.tcm.partNumber = decodeAsciiFromUds(tcmPnBytes);
+      report.tcm.swVersion = decodeAsciiFromUds(tcmSwBytes);
+      report.tcm.systemName = decodeAsciiFromUds(tcmNameBytes);
+      report.tcm.udsDtcs = { raw: tcmDtcRaw, dtcs: parseUdsDtcs(tcmDtcBytes) };
+      report.tcm.rawIds = { f187: tcmPnRaw, f189: tcmSwRaw, f197: tcmNameRaw };
+
+      report.tcm.responded = Boolean(
+        !isNoData(report.tcm.obd0100) || tcmPnBytes.length || tcmDtcBytes.length
+      );
+
+      for (let i = 0; i < TCM_DIDS.length; i++) {
+        const did = TCM_DIDS[i];
+        const pct = 70 + Math.round((i / TCM_DIDS.length) * 16);
+        step(pct, `Cutie 7E1: testez DID 22 ${did}...`);
+        const raw = await transport.send(`22 ${did}`);
+        const payload = extractIsoTpPayload(raw);
+        const [hi, lo] = did.split(" ").map(x => parseInt(x, 16));
+        if (payload.length >= 3 && payload[0] === 0x62 && payload[1] === hi && payload[2] === lo) {
+          report.tcm.positiveDids.push({
+            did: did.replace(/\s+/g, ""),
+            raw,
+            payloadHex: toHex(payload),
+            dataHex: toHex(payload.slice(3))
+          });
+          report.tcm.responded = true;
+        } else {
+          report.tcm.negativeOrEmptyDids[did.replace(/\s+/g, "")] = raw;
+        }
+      }
+
+      // Phase 4: Critical VW MQB Safety Modules (ONLY at 0 km/h)
+      const speedKmh = report.engine.parsed.speedKmh;
+      if (typeof speedKmh === "number" && speedKmh > 0) {
+        step(95, "Mașina se mișcă (>0 km/h) — sar peste ABS/Airbag din motive de siguranță.");
+        report.extraModules = {
+          skipped: true,
+          reason: `Vehicle moving (speedKmh=${speedKmh} > 0)`
+        };
+      } else {
+        for (let i = 0; i < EXTRA_MODULES.length; i++) {
+          const m = EXTRA_MODULES[i];
+          step(88 + i * 2, `Scanez modul ${m.key} (${m.tx})...`);
+          await transport.send(`ATSH ${m.tx}`);
+          await transport.send(`ATCRA ${m.rx}`);
+
+          const f187Raw = await transport.send("22 F1 87", 4000);
+          const f197Raw = await transport.send("22 F1 97", 4000);
+          const dtcRaw = await transport.send("19 02 09", 4000);
+
+          const f187Bytes = extractIsoTpPayload(f187Raw, 0x62);
+          const f197Bytes = extractIsoTpPayload(f197Raw, 0x62);
+          const dtcBytes = extractIsoTpPayload(dtcRaw, 0x59);
+          const responded = Boolean(f187Bytes.length || f197Bytes.length || dtcBytes.length);
+
+          report.extraModules[m.key] = {
+            tx: m.tx,
+            rx: m.rx,
+            responded,
+            partNumber: decodeAsciiFromUds(f187Bytes),
+            systemName: decodeAsciiFromUds(f197Bytes),
+            dtcs: parseUdsDtcs(dtcBytes),
+            raw: { f187: f187Raw, f197: f197Raw, dtc: dtcRaw }
+          };
+        }
+      }
+
+      step(100, "Sonda completă!");
+    } finally {
+      try {
+        await transport.send("ATCRA", 1500);
+        await transport.send("ATSH 7DF", 1500);
+      } catch (_) {}
+      report.durationMs = Date.now() - startTs;
+    }
+
+    return report;
+  }
+
+  // ---------------- UI Wiring ----------------
+
+  const $ = id => document.getElementById(id);
+  const btnBle = $("btnBle");
+  const btnSim = $("btnSim");
+  const progressBar = $("progressBar");
+  const statusLine = $("statusLine");
+  const logBox = $("logBox");
+  const summaryCard = $("summaryCard");
+  const summaryGrid = $("summaryGrid");
+  const moduleBadges = $("moduleBadges");
+  const jsonCard = $("jsonCard");
+  const jsonOut = $("jsonOut");
+  const copyToast = $("copyToast");
+
+  if (!navigator.bluetooth) {
+    $("bleWarn").classList.add("show");
+    btnBle.disabled = true;
+  }
+
+  function log(msg) {
+    const t = new Date().toLocaleTimeString("ro-RO", { hour12: false });
+    logBox.textContent += `\n[${t}] ${msg}`;
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  function setBusy(busy) {
+    btnSim.disabled = busy;
+    btnBle.disabled = busy || !navigator.bluetooth;
+  }
+
+  function renderReport(report) {
+    summaryCard.classList.remove("hidden");
+    jsonCard.classList.remove("hidden");
+
+    const p = report.engine.parsed || {};
+    const oilSupported = report.engine.supportedPids.includes("015C");
+    const items = [
+      ["Adaptor & Viteză", `${report.engine.benchmarkHz || 0} Hz • ${report.adapter.voltageRaw || "N/A"}`],
+      ["Multi-PID", report.engine.multiPidTest?.multiPidSupported ? "DA" : "NU"],
+      ["Motor 7E0", `${report.engine.supportedPids.length} PID-uri • Ulei: ${oilSupported ? "DA" : "NU"}`],
+      ["VIN / Motor", `${report.engine.vin || "N/A"} • ${report.engine.uds?.systemName?.text || ""}`],
+      ["Date live (test)", `RPM ${p.rpm ?? "-"} • Apă ${p.coolantC ?? "-"}°C • Ulei ${p.oilTempC ?? "-"}°C`],
+      ["Cutie 7E1", report.tcm.responded ? `DA (${report.tcm.partNumber || "TCM"}) • ${report.tcm.positiveDids.length} DID` : "Nu răspunde"]
+    ];
+    summaryGrid.innerHTML = items.map(([k, v]) =>
+      `<div class="stat"><div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(v)}</div></div>`
+    ).join("");
+
+    if (report.extraModules?.skipped) {
+      moduleBadges.innerHTML = `<span class="badge warn">Module extra sărite: ${escapeHtml(report.extraModules.reason)}</span>`;
+    } else {
+      moduleBadges.innerHTML = EXTRA_MODULES.map(m => {
+        const mod = report.extraModules[m.key];
+        const ok = mod && mod.responded;
+        return `<span class="badge ${ok ? "ok" : ""}">${escapeHtml(m.key)}: ${ok ? "OK" : "Fără răspuns"}</span>`;
+      }).join("");
+    }
+
+    jsonOut.value = JSON.stringify(report, null, 2);
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, ch => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
+    }[ch]));
+  }
+
+  async function startSession(mode) {
+    setBusy(true);
+    logBox.textContent = mode === "ble" ? "Pornesc conexiunea Bluetooth BLE..." : "Pornesc Simulatorul local...";
+    progressBar.style.width = "0%";
+    copyToast.textContent = "";
+
+    const transport = mode === "ble" ? new BleElmTransport() : new SimElmTransport();
+    try {
+      if (mode === "ble") await transport.connect(log);
+      const report = await runProbe(transport, (pct, msg) => {
+        progressBar.style.width = `${pct}%`;
+        statusLine.textContent = msg;
+        log(msg);
+      });
+      renderReport(report);
+      statusLine.textContent = `Gata în ${(report.durationMs / 1000).toFixed(1)}s. Apasă „Copiază JSON” și trimite-l în chat.`;
+    } catch (err) {
+      statusLine.textContent = `Eroare: ${err.message}`;
+      log(`EROARE: ${err.message}`);
+    } finally {
+      await transport.disconnect();
+      setBusy(false);
+    }
+  }
+
+  btnBle.addEventListener("click", () => startSession("ble"));
+  btnSim.addEventListener("click", () => startSession("sim"));
+
+  $("btnCopy").addEventListener("click", async () => {
+    const txt = jsonOut.value;
+    if (!txt) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(txt);
+        copied = true;
+      }
+    } catch (_) {}
+    if (!copied) {
+      jsonOut.focus();
+      jsonOut.select();
+      jsonOut.setSelectionRange(0, txt.length);
+      try { copied = document.execCommand("copy"); } catch (_) {}
+    }
+    copyToast.textContent = copied
+      ? "JSON copiat! Lipește-l în chat."
+      : "Selectează textul de mai jos și dă Copy manual.";
+  });
+
+  $("btnDownload").addEventListener("click", () => {
+    const txt = jsonOut.value;
+    if (!txt) return;
+    const d = new Date();
+    const pad = n => String(n).padStart(2, "0");
+    const fname = `jetta-probe-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.json`;
+    const blob = new Blob([txt], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fname;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  // ---------------- Built-in Self-Check (?autotest=1) ----------------
+
+  function assert(cond, msg) {
+    if (!cond) throw new Error(msg);
+  }
+
+  async function runAutotest() {
+    const banner = $("autotestBanner");
+    banner.classList.remove("hidden");
+    try {
+      const report = await runProbe(new SimElmTransport({ delayMs: 0 }));
+      assert(report.adapter.ati && report.adapter.ati.includes("ELM327"), "adapter.ati missing");
+      assert(report.engine.benchmarkHz > 0, "benchmarkHz must be > 0");
+      for (const reqPid of ["010C", "010D", "0105", "0106", "0107", "010B", "0123", "015C"]) {
+        assert(report.engine.supportedPids.includes(reqPid), `missing PID ${reqPid}`);
+      }
+      assert(typeof report.engine.parsed.coolantC === "number", "coolantC not number");
+      assert(typeof report.engine.parsed.rpm === "number", "rpm not number");
+      assert(typeof report.engine.vin === "string" && report.engine.vin.length === 17, `bad VIN: ${report.engine.vin}`);
+      assert(report.engine.multiPidTest.multiPidSupported === true, "multiPidTest should pass");
+      assert(report.tcm.responded === true, "tcm.responded should be true");
+      assert((report.tcm.partNumber || "").includes("09S"), `unexpected tcm partNumber: ${report.tcm.partNumber}`);
+      assert(report.tcm.positiveDids.length >= 2, "expected >= 2 positive TCM DIDs");
+      assert(report.extraModules.skipped !== true, "extraModules should not be skipped at 0 km/h");
+      for (const k of ["ABS_ESP", "Airbag_SRS", "EPS_Steering", "Gateway_Battery"]) {
+        assert(report.extraModules[k]?.responded === true, `module ${k} did not respond`);
+      }
+      const roundTrip = JSON.parse(JSON.stringify(report));
+      assert(roundTrip.engine.vin === report.engine.vin, "JSON round-trip mismatch");
+
+      const movingReport = await runProbe(new SimElmTransport({ delayMs: 0, mockSpeedKmh: 45 }));
+      assert(movingReport.extraModules.skipped === true, "moving safety guard failed to skip extraModules");
+
+      renderReport(report);
+      document.body.dataset.autotest = "PASS";
+      banner.classList.add("autotest-pass");
+      banner.textContent = "AUTOTEST: PASS (toate verificările inclusiv protecția la >0 km/h au trecut)";
+    } catch (err) {
+      document.body.dataset.autotest = "FAIL: " + err.message;
+      banner.classList.add("autotest-fail");
+      banner.textContent = "AUTOTEST: FAIL — " + err.message;
+    }
+  }
+
+  if (location.search.includes("autotest=1")) {
+    runAutotest();
+  }
+})();
+</script>
+</body>
+</html>
