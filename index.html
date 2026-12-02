@@ -580,6 +580,22 @@
     0x0C: "S"
   };
 
+  // ponytail: Calibrated RPM/(km/h) ratios for 2020 VW Jetta 1.4 TSI Aisin 09S (AQ300 8-speed), verified against real drive data; skips coasting with unlocked torque converter (~18% slip tolerance) until/unless a native TCM gear DID is confirmed
+  const AISIN_09S_RPM_PER_KMH = [138.2, 81.0, 53.1, 40.1, 33.5, 27.25, 22.0, 18.3];
+
+  function estimateAisin09sGear(speedKmh, rpm, selector) {
+    if (selector === "P" || selector === "N" || selector === "R") return 0;
+    if (speedKmh < 5) return (selector === "D" || selector === "S" || selector === "M") ? 1 : 0;
+    if (rpm < 700 || (rpm < 950 && speedKmh > 15)) return null;
+    const obs = rpm / speedKmh;
+    let bestIdx = -1, bestDist = Infinity;
+    for (let i = 0; i < AISIN_09S_RPM_PER_KMH.length; i++) {
+      const d = Math.abs(Math.log(obs / AISIN_09S_RPM_PER_KMH[i]));
+      if (d < bestDist) { bestDist = d; bestIdx = i; }
+    }
+    return bestDist <= 0.17 ? (bestIdx + 1) : null;
+  }
+
   const shortUuid = u => {
     const s = String(u || "").toLowerCase();
     return s.length === 36 ? s.slice(4, 8) : s;
@@ -1033,19 +1049,20 @@
       if (p > 0.1 && p <= 0.45) {
         const k = (p - 0.1) / 0.35;
         speed = Math.round(15 + k * 68);
-        rpm = Math.round(1600 + k * 2100);
+        gear = Math.min(6, Math.max(1, Math.ceil(speed / 14)));
+        rpm = Math.round(speed * AISIN_09S_RPM_PER_KMH[gear - 1]);
         map = Math.round(105 + k * 85); // up to 1.9 bar abs (~0.9 bar boost)
         load = Math.round(45 + k * 42);
         throttle = Math.round(28 + k * 45);
-        gear = Math.min(6, Math.max(1, Math.ceil(speed / 14)));
         selector = 0x05; // D
       } else if (p > 0.45 && p <= 0.8) {
-        speed = 74; rpm = 1750; map = 92; load = 38; throttle = 24; gear = 6; selector = 0x05;
+        speed = 74; gear = 6; rpm = Math.round(speed * AISIN_09S_RPM_PER_KMH[5]); map = 92; load = 38; throttle = 24; selector = 0x05;
       } else if (p > 0.8 && p < 0.92) {
         const k = (p - 0.8) / 0.12;
         speed = Math.round(74 * (1 - k));
-        rpm = Math.round(1600 - k * 820);
-        map = 34; load = 18; throttle = 12; gear = Math.max(1, Math.ceil(speed / 14)); selector = 0x05;
+        gear = Math.max(1, Math.ceil(speed / 14));
+        rpm = speed >= 5 ? Math.round(speed * AISIN_09S_RPM_PER_KMH[gear - 1]) : 780;
+        map = 34; load = 18; throttle = 12; selector = 0x05;
       }
       const coolant = Math.round(22 + p * 64); // 22°C -> 86°C
       const tcmTemp = Math.round(20 + p * 54); // 20°C -> 74°C
@@ -1100,16 +1117,14 @@
         if (compact === "06A5") return "7E8 10 13 46 A5 0B 24 00 01 \r7E8 21 00 00 FF FF A5 0C 24 \r7E8 22 00 00 00 00 FF FF 55";
       }
       if (this.header === "7E1") {
-        if (compact === "223801") return `7E9 04 62 38 01 ${hex2(st.gear)}`;
-        if (compact === "223802") return "7E9 04 62 38 02 00";
-        if (compact === "223804") return "7E9 04 62 38 04 00";
-        if (compact === "223805") return "7E9 04 62 38 05 00";
-        if (compact === "223806") return "7E9 04 62 38 06 00";
-        if (compact === "223807") return `7E9 04 62 38 07 00`;
         if (compact === "223808") return `7E9 04 62 38 08 ${hex2(st.selector)}`;
         if (compact === "22F405") return `7E9 04 62 F4 05 ${hex2(st.coolant + 40)}`;
+        if (compact === "222102") return `7E9 05 62 21 02 03 ${hex2(st.selector)}`;
+        if (compact === "222103") return "7E9 05 62 21 03 00 00";
         if (compact === "222104") return `7E9 04 62 21 04 ${hex2(st.tcmTemp + 40)}`;
-        if (compact === "222105") return "7E9 04 62 21 05 01";
+        if (compact === "222105") return "7E9 05 62 21 05 00 00";
+        if (compact === "222106") return "7E9 05 62 21 06 00 00";
+        if (compact === "22210A") return "7E9 04 62 21 0A 01";
         if (compact === "22F40C") {
           return `7E9 05 62 F4 0C ${hex2((st.rpm >> 8) & 0xFF)} ${hex2(st.rpm & 0xFF)}`;
         }
@@ -1414,37 +1429,26 @@
             }
             cmdCount += 2;
 
-            // ponytail: Temporary 6-DID 3801..3807 capture in motion/gear until next real drive pinpoints engaged gear T1-T8 and Sport mode S
+            // ponytail: Temporary capture of positive 2102..2106 TCM DIDs in motion/gear to check for native gear/Sport flags without touching live.gear
             if (this.live.speedKmh > 3 || (this.live.selector !== "P" && this.live.selector !== "N") || !this.debug.tcmRawSamples.movingSnapshots.length) {
-              const snap = { spd: this.live.speedKmh, rpm: this.live.rpm, sel: this.live.selector };
-              const didValues = {};
-              for (const did of ["3801", "3802", "3804", "3805", "3806", "3807"]) {
+              const snap = { spd: this.live.speedKmh, rpm: this.live.rpm, sel: this.live.selector, estG: this.live.gear };
+              for (const did of ["2102", "2103", "2105", "2106"]) {
                 const hi = parseInt(did.slice(0, 2), 16);
                 const lo = parseInt(did.slice(2, 4), 16);
                 const dRes = await sendValidated(this.transport, `22 ${did.slice(0, 2)} ${did.slice(2, 4)}`, 0x62, p => validateUds22(hi, lo, p), this.debug);
                 cmdCount++;
                 if (dRes.payload[0] === 0x62 && dRes.payload.length >= 4) {
-                  const b = dRes.payload[3];
-                  const dHex = b.toString(16).toUpperCase().padStart(2, "0");
+                  const hexStr = dRes.payload.slice(3).map(b => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
                   if (!this.debug.tcmRawSamples.didHexes[did]) this.debug.tcmRawSamples.didHexes[did] = [];
-                  if (!this.debug.tcmRawSamples.didHexes[did].includes(dHex)) this.debug.tcmRawSamples.didHexes[did].push(dHex);
-                  didValues[did] = b;
-                  snap[`d${did}`] = dHex;
+                  if (this.debug.tcmRawSamples.didHexes[did].length < 30 && !this.debug.tcmRawSamples.didHexes[did].includes(hexStr)) {
+                    this.debug.tcmRawSamples.didHexes[did].push(hexStr);
+                  }
+                  snap[`d${did}`] = hexStr;
                 }
               }
-              let gearByte = 0;
-              for (const did of ["3801", "3802", "3804", "3805", "3806"]) {
-                const v = didValues[did];
-                if (v != null && v >= 1 && v <= 8) { gearByte = v; break; }
-              }
-              this.live.gear = gearByte;
-              const gHex = gearByte.toString(16).toUpperCase().padStart(2, "0");
-              if (!this.debug.tcmRawSamples.gearHexes.includes(gHex)) this.debug.tcmRawSamples.gearHexes.push(gHex);
-              if (gearByte > 0) this.stats.gearsUsed.add(gearByte);
-
               const snaps = this.debug.tcmRawSamples.movingSnapshots;
               const prev = snaps[snaps.length - 1];
-              const changed = !prev || prev.sel !== snap.sel || ["d3801", "d3802", "d3804", "d3805", "d3806", "d3807"].some(k => prev[k] !== snap[k]);
+              const changed = !prev || prev.sel !== snap.sel || ["d2102", "d2103", "d2105", "d2106"].some(k => prev[k] !== snap[k]);
               if (changed && snaps.length < 16) snaps.push(snap);
             }
 
@@ -1459,6 +1463,13 @@
           prevSampleMs = tNow;
 
           const spd = this.live.speedKmh;
+          const estG = estimateAisin09sGear(spd, this.live.rpm, this.live.selector);
+          if (estG !== null) {
+            this.live.gear = estG;
+            const gHex = estG.toString(16).toUpperCase().padStart(2, "0");
+            if (!this.debug.tcmRawSamples.gearHexes.includes(gHex)) this.debug.tcmRawSamples.gearHexes.push(gHex);
+            if (spd >= 5 && estG > 0) this.stats.gearsUsed.add(estG);
+          }
           this.stats.distanceKm += ((prevSpeed + spd) / 2) * (dtSec / 3600);
           if (spd > this.stats.speedMaxKmh) this.stats.speedMaxKmh = spd;
           this.stats.speedSum += spd;
@@ -1467,9 +1478,11 @@
           if (spd === 0 && this.live.rpm > 400) this.stats.idleSec += dtSec;
           if (spd > 0) this.stats.movingSec += dtSec;
 
-          const dvMs = ((spd - prevSpeed) / 3.6) / dtSec;
-          if (dvMs > 2.8) this.stats.harshAccelCount++;
-          if (dvMs < -3.2) this.stats.harshBrakeCount++;
+          if (dtSec >= 0.4) {
+            const dvMs = ((spd - prevSpeed) / 3.6) / dtSec;
+            if (dvMs > 3.5) this.stats.harshAccelCount++;
+            if (dvMs < -4.0) this.stats.harshBrakeCount++;
+          }
           prevSpeed = spd;
 
           if (this.live.coolantC != null && this.live.coolantC < 65 && (this.live.rpm > 3000 || this.live.boostBar > 0.45)) {
@@ -1601,8 +1614,8 @@
           this.debug.endScanRaw.tcm190209 = tUdsRaw;
           endScan.tcm.uds = parseUdsDtcs(extractIsoTpPayload(tUdsRaw, 0x59));
 
-          // Fast 8-DID read-only check on 2100..2108 block (companion block to 22 21 04 ATF temp)
-          for (const did of ["2100", "2101", "2102", "2103", "2105", "2106", "2107", "2108"]) {
+          // Fast 8-DID read-only check on 2109..2110 block
+          for (const did of ["2109", "210A", "210B", "210C", "210D", "210E", "210F", "2110"]) {
             const hi = parseInt(did.slice(0, 2), 16);
             const lo = parseInt(did.slice(2, 4), 16);
             const pRaw = await this.transport.send(`22 ${did.slice(0, 2)} ${did.slice(2, 4)}`, 1200);
@@ -2011,7 +2024,9 @@
       rpmBar.style.backgroundColor = live.rpm >= 5500 ? "var(--bad)" : (live.rpm >= 4200 ? "var(--warn)" : "var(--text)");
     }
     $("vBoost").textContent = `${live.boostBar >= 0 ? "+" : ""}${live.boostBar.toFixed(2)} bar`;
-    $("vGear").textContent = `${live.selector} • T${live.gear}`;
+    $("vGear").textContent = (live.selector === "P" || live.selector === "N" || live.selector === "R")
+      ? live.selector
+      : (live.gear > 0 ? `${live.selector} • T${live.gear}` : live.selector);
     $("vCoolant").textContent = live.coolantC != null ? `${live.coolantC} °C` : "- °C";
     $("vVolt").textContent = live.voltageV != null ? `${live.voltageV.toFixed(2)} V` : "- V";
     $("vTrims").textContent = `${live.stftPct ?? "-"} / ${live.ltftPct ?? "-"} %`;
@@ -2431,6 +2446,11 @@
       assert(shortUuid("0000fff0-0000-1000-8000-00805f9b34fb") === "fff0", "shortUuid 128-bit input failed");
       assert(SELECTOR_MAP[0x0E] === "M", "SELECTOR_MAP[0x0E] should be M");
       assert(decodeMode01("0101", [0x41, 0x01, 0x00, 0x07, 0xE5, 0x00]).readiness.evap === "OK", "0101 EVAP readiness parse failed");
+      assert(estimateAisin09sGear(28, 1488, "D") === 3, "09S ratio check 28 km/h 1488 RPM -> T3 failed");
+      assert(estimateAisin09sGear(37, 1488, "D") === 4, "09S ratio check 37 km/h 1488 RPM -> T4 failed");
+      assert(estimateAisin09sGear(19, 1654, "M") === 2, "09S ratio check 19 km/h 1654 RPM -> T2 failed");
+      assert(estimateAisin09sGear(0, 800, "P") === 0, "09S P check failed");
+      assert(estimateAisin09sGear(0, 800, "D") === 1, "09S D idle check failed");
 
       // 5. Full end-to-end fast simulated trip + DB roundtrip + UI report + OLED toggle
       const sim = new SimElmTransport({ fastTest: true });
@@ -2452,7 +2472,7 @@
       assert(trip.debug.tcmRawSamples.atfFirstHex != null, "tcmRawSamples.atfFirstHex missing");
       assert(trip.debug.tcmRawSamples.movingSnapshots.length >= 2, "tcmRawSamples.movingSnapshots should have >= 2");
       assert(trip.stats.tcmTempMax > 50, "tcmTempMax should be > 50");
-      assert(trip.debug.tcmDidProbe.positiveDids.some(d => d.did === "2105"), "tcmDidProbe missing 2105");
+      assert(trip.debug.tcmDidProbe.positiveDids.some(d => d.did === "210A"), "tcmDidProbe missing 210A");
       assert(trip.endScan.ecuMemory?.warmupsSinceClear === 42, "ecuMemory.warmupsSinceClear failed");
       assert(trip.endScan.ecuMemory?.distSinceClearKm === 1500, "ecuMemory.distSinceClearKm failed");
       assert((trip.endScan.ecuMemory?.dtcContext?.["002EB2"]?.extHex || "").includes("59 06"), "ecuMemory dtcContext 002EB2 missing 59 06");
