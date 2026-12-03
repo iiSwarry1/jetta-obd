@@ -1120,10 +1120,10 @@
         if (compact === "223808") return `7E9 04 62 38 08 ${hex2(st.selector)}`;
         if (compact === "22F405") return `7E9 04 62 F4 05 ${hex2(st.coolant + 40)}`;
         if (compact === "222104") return `7E9 04 62 21 04 ${hex2(st.tcmTemp + 40)}`;
-        if (compact === "22210C") return "7E9 04 62 21 0C 00";
-        if (compact === "22210E") return "7E9 04 62 21 0E 00";
-        if (compact === "22210F") return `7E9 04 62 21 0F ${st.selector === 0x05 ? "02" : "00"}`;
-        if (compact === "222112") return "7E9 04 62 21 12 01";
+        if (compact === "22210F") return `7E9 04 62 21 0F ${hex2(st.gear > 0 ? st.gear + 2 : (st.selector === 0x07 ? 1 : 2))}`;
+        if (compact === "222113") return `7E9 04 62 21 13 ${st.selector === 0x05 ? "01" : "00"}`;
+        if (compact === "222114") return "7E9 04 62 21 14 00";
+        if (compact === "22211A") return "7E9 04 62 21 1A 01";
         if (compact === "22F40C") {
           return `7E9 05 62 F4 0C ${hex2((st.rpm >> 8) & 0xFF)} ${hex2(st.rpm & 0xFF)}`;
         }
@@ -1487,9 +1487,9 @@
               }
             }
 
-            // ponytail: Temporary 3-DID 210C/210E/210F capture until next drive confirms which DID encodes S (Sport) and E (Eco) modes
-            const snap = { spd: this.live.speedKmh, rpm: this.live.rpm, sel: this.live.selector, estG: this.live.gear };
-            for (const did of ["210C", "210E", "210F"]) {
+            // ponytail: Native Aisin 09S gear via 210F (03..0A = T1..T8) + temporary 2113/2114 capture for Eco (E) and Sport (S) mode discovery
+            const snap = { spd: this.live.speedKmh, rpm: this.live.rpm, sel: this.live.selector };
+            for (const did of ["210F", "2113", "2114"]) {
               const hi = parseInt(did.slice(0, 2), 16);
               const lo = parseInt(did.slice(2, 4), 16);
               const dRes = await sendValidated(this.transport, `22 ${did.slice(0, 2)} ${did.slice(2, 4)}`, 0x62, p => validateUds22(hi, lo, p), this.debug);
@@ -1500,12 +1500,24 @@
                 if (this.debug.tcmRawSamples.didHexes[did].length < 30 && !this.debug.tcmRawSamples.didHexes[did].includes(hexStr)) {
                   this.debug.tcmRawSamples.didHexes[did].push(hexStr);
                 }
-                snap[`d${did}`] = hexStr;
+                if (did === "210F") {
+                  const b = dRes.payload[3];
+                  if (b >= 0x03 && b <= 0x0A) {
+                    const g = b - 2;
+                    this.live.gear = g;
+                    const gHex = g.toString(16).toUpperCase().padStart(2, "0");
+                    if (!this.debug.tcmRawSamples.gearHexes.includes(gHex)) this.debug.tcmRawSamples.gearHexes.push(gHex);
+                    if (this.live.speedKmh >= 5) this.stats.gearsUsed.add(g);
+                  }
+                  snap.g210F = hexStr;
+                } else {
+                  snap[`d${did}`] = hexStr;
+                }
               }
             }
             const snaps = this.debug.tcmRawSamples.movingSnapshots;
             const prev = snaps[snaps.length - 1];
-            const changed = !prev || prev.sel !== snap.sel || ["d210C", "d210E", "d210F"].some(k => prev[k] !== snap[k]);
+            const changed = !prev || prev.sel !== snap.sel || prev.d2113 !== snap.d2113 || prev.d2114 !== snap.d2114;
             if (changed && snaps.length < 20) snaps.push(snap);
 
             await this.transport.send("ATSH 7E0", 1500);
@@ -1616,11 +1628,11 @@
           this.debug.endScanRaw.tcm190209 = tUdsRaw;
           endScan.tcm.uds = parseUdsDtcs(extractIsoTpPayload(tUdsRaw, 0x59));
 
-          // Fast 8-DID read-only check on 2111..2118 block
-          for (const did of ["2111", "2112", "2113", "2114", "2115", "2116", "2117", "2118"]) {
+          // Fast 16-DID read-only check on 2119..2128 block
+          for (const did of ["2119", "211A", "211B", "211C", "211D", "211E", "211F", "2120", "2121", "2122", "2123", "2124", "2125", "2126", "2127", "2128"]) {
             const hi = parseInt(did.slice(0, 2), 16);
             const lo = parseInt(did.slice(2, 4), 16);
-            const pRaw = await this.transport.send(`22 ${did.slice(0, 2)} ${did.slice(2, 4)}`, 1200);
+            const pRaw = await this.transport.send(`22 ${did.slice(0, 2)} ${did.slice(2, 4)}`, 1000);
             if (isNoData(pRaw)) continue;
             const pp = extractIsoTpPayload(pRaw, 0x62);
             if (pp.length >= 4 && pp[0] === 0x62 && pp[1] === hi && pp[2] === lo) {
@@ -1797,13 +1809,14 @@
       }
     }
 
-    // 5. Cooling & Thermostat
+    // 5. Cooling & Thermostat (lower threshold to 70°C when cold-started below 5°C)
+    const thermThresh = (s.coolantMin != null && s.coolantMin < 5) ? 70 : 75;
     if (s.coolantMax != null) {
       if (s.coolantMax >= 108) {
         add("ALERT", "Răcire", `Supraîncălzire antigel (${s.coolantMax}°C)`, "Verifică nivelul lichidului, ventilatoarele și pompa de apă.");
       } else if (s.coolantMax >= 103) {
         add("WARN", "Răcire", `Antigel aproape de pragul critic (${s.coolantMax}°C)`, "Temperatură ridicată față de regimul normal.");
-      } else if (trip.durationSec >= 900 && s.distanceKm >= 5 && s.coolantMax < 78) {
+      } else if (trip.durationSec >= 900 && s.distanceKm >= 5 && s.coolantMax < thermThresh) {
         add("WARN", "Răcire", `Motorul nu s-a încălzit complet (max ${s.coolantMax}°C)`, "Posibil termostat blocat deschis.");
       }
     }
@@ -2475,10 +2488,23 @@
       assert(trip.debug.tcmRawSamples.movingSnapshots.length >= 2, "tcmRawSamples.movingSnapshots should have >= 2");
       assert(trip.stats.tcmTempMax > 50, "tcmTempMax should be > 50");
       assert((trip.debug.tcmRawSamples.didHexes["210F"] || []).length >= 1, "tcmRawSamples.didHexes[210F] missing");
-      assert(trip.debug.tcmDidProbe.positiveDids.some(d => d.did === "2112"), "tcmDidProbe missing 2112");
+      assert((trip.debug.tcmRawSamples.didHexes["2113"] || []).length >= 1, "tcmRawSamples.didHexes[2113] missing");
+      assert(trip.debug.tcmDidProbe.positiveDids.some(d => d.did === "211A"), "tcmDidProbe missing 211A");
       assert(trip.endScan.ecuMemory?.warmupsSinceClear === 42, "ecuMemory.warmupsSinceClear failed");
       assert(trip.endScan.ecuMemory?.distSinceClearKm === 1500, "ecuMemory.distSinceClearKm failed");
       assert((trip.endScan.ecuMemory?.dtcContext?.["002EB2"]?.extHex || "").includes("59 06"), "ecuMemory dtcContext 002EB2 missing 59 06");
+
+      // Winter thermostat threshold regression checks (without mutating trip)
+      const winterOkTrip = JSON.parse(JSON.stringify(trip));
+      winterOkTrip.durationSec = 1026;
+      winterOkTrip.stats.distanceKm = 9.2;
+      winterOkTrip.stats.coolantMin = -2;
+      winterOkTrip.stats.coolantMax = 77;
+      assert(!analyzeTrip(winterOkTrip, []).findings.some(f => f.area === "Răcire"), "Winter 77°C should not trigger thermostat warning");
+
+      const winterFailTrip = JSON.parse(JSON.stringify(winterOkTrip));
+      winterFailTrip.stats.coolantMax = 65;
+      assert(analyzeTrip(winterFailTrip, []).findings.some(f => f.area === "Răcire"), "Winter 65°C should trigger thermostat warning");
 
       // Misfire spike + recurring pending assertions (without mutating trip)
       const spikeTrip = JSON.parse(JSON.stringify(trip));
