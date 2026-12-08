@@ -1121,9 +1121,7 @@
         if (compact === "22F405") return `7E9 04 62 F4 05 ${hex2(st.coolant + 40)}`;
         if (compact === "222104") return `7E9 04 62 21 04 ${hex2(st.tcmTemp + 40)}`;
         if (compact === "22210F") return `7E9 04 62 21 0F ${hex2(st.gear > 0 ? st.gear + 2 : (st.selector === 0x07 ? 1 : 2))}`;
-        if (compact === "222113") return `7E9 04 62 21 13 ${st.selector === 0x05 ? "01" : "00"}`;
-        if (compact === "222114") return "7E9 04 62 21 14 00";
-        if (compact === "22211A") return "7E9 04 62 21 1A 01";
+        if (compact === "222119") return `7E9 04 62 21 19 ${st.selector === 0x05 ? "01" : "00"}`;
         if (compact === "22F40C") {
           return `7E9 05 62 F4 0C ${hex2((st.rpm >> 8) & 0xFF)} ${hex2(st.rpm & 0xFF)}`;
         }
@@ -1487,9 +1485,9 @@
               }
             }
 
-            // ponytail: Native Aisin 09S gear via 210F (03..0A = T1..T8) + temporary 2113/2114 capture for Eco (E) and Sport (S) mode discovery
+            // ponytail: Native Aisin 09S gear via 210F (03..0A = T1..T8) + temporary 2119 check as last Eco/Sport candidate on 7E1
             const snap = { spd: this.live.speedKmh, rpm: this.live.rpm, sel: this.live.selector };
-            for (const did of ["210F", "2113", "2114"]) {
+            for (const did of ["210F", "2119"]) {
               const hi = parseInt(did.slice(0, 2), 16);
               const lo = parseInt(did.slice(2, 4), 16);
               const dRes = await sendValidated(this.transport, `22 ${did.slice(0, 2)} ${did.slice(2, 4)}`, 0x62, p => validateUds22(hi, lo, p), this.debug);
@@ -1511,13 +1509,13 @@
                   }
                   snap.g210F = hexStr;
                 } else {
-                  snap[`d${did}`] = hexStr;
+                  snap.d2119 = hexStr;
                 }
               }
             }
             const snaps = this.debug.tcmRawSamples.movingSnapshots;
             const prev = snaps[snaps.length - 1];
-            const changed = !prev || prev.sel !== snap.sel || prev.d2113 !== snap.d2113 || prev.d2114 !== snap.d2114;
+            const changed = !prev || prev.sel !== snap.sel || prev.d2119 !== snap.d2119;
             if (changed && snaps.length < 20) snaps.push(snap);
 
             await this.transport.send("ATSH 7E0", 1500);
@@ -1627,19 +1625,6 @@
           const tUdsRaw = await this.transport.send("19 02 09", 4000);
           this.debug.endScanRaw.tcm190209 = tUdsRaw;
           endScan.tcm.uds = parseUdsDtcs(extractIsoTpPayload(tUdsRaw, 0x59));
-
-          // Fast 16-DID read-only check on 2119..2128 block
-          for (const did of ["2119", "211A", "211B", "211C", "211D", "211E", "211F", "2120", "2121", "2122", "2123", "2124", "2125", "2126", "2127", "2128"]) {
-            const hi = parseInt(did.slice(0, 2), 16);
-            const lo = parseInt(did.slice(2, 4), 16);
-            const pRaw = await this.transport.send(`22 ${did.slice(0, 2)} ${did.slice(2, 4)}`, 1000);
-            if (isNoData(pRaw)) continue;
-            const pp = extractIsoTpPayload(pRaw, 0x62);
-            if (pp.length >= 4 && pp[0] === 0x62 && pp[1] === hi && pp[2] === lo) {
-              const dataHex = pp.slice(3).map(b => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
-              this.debug.tcmDidProbe.positiveDids.push({ did, dataHex });
-            }
-          }
         }
       } finally {
         try {
@@ -1743,7 +1728,7 @@
       add("WARN", "Cutie", `Eroare pending în cutia Aisin`, t.pending.map(c => `${c} (${describeDtc(c)})`).join("; "));
     }
 
-    // 3. Mode 06 Misfires (absolute thresholds + sudden jump vs avg10 + single-cylinder outlier)
+    // 3. Mode 06 Misfires (calibrated thresholds: 1-9 cold-start city counts with steady avg10 are normal)
     const cylKeys = ["cyl1", "cyl2", "cyl3", "cyl4"];
     let totalCurrentMisfires = 0;
     const cylFindingIdx = {};
@@ -1754,14 +1739,14 @@
       if (m.current >= 15 || m.avg10 >= 12) {
         cylFindingIdx[i] = findings.length;
         add("ALERT", "Motor", `Rată mare de misfire pe Cilindrul ${i + 1}`, `Curent: ${m.current}, medie 10 cicluri: ${m.avg10}. Verifică bujia/bobina.`);
-      } else if (m.current >= 6 || m.avg10 >= 6) {
+      } else if (m.current >= 10 || m.avg10 >= 6) {
         cylFindingIdx[i] = findings.length;
         add("WARN", "Motor", `Misfire-uri ușor crescute pe Cilindrul ${i + 1}`, `Curent: ${m.current}, medie 10 cicluri: ${m.avg10}.`);
       }
     }
     const presentCyls = cylKeys.map((k, idx) => ({ idx, m: e.misfires[k] })).filter(x => !!x.m);
     for (const { idx, m } of presentCyls) {
-      if (m.current >= 8 && m.current >= m.avg10 * 2 + 4) {
+      if (m.current >= 12 && m.current >= m.avg10 * 2 + 6) {
         const sev = m.current >= 15 ? "ALERT" : "WARN";
         const entry = {
           severity: sev,
@@ -1779,7 +1764,7 @@
         const others = presentCyls.filter(x => x.idx !== idx);
         const othersCurAvg = others.reduce((a, x) => a + x.m.current, 0) / others.length;
         const othersAvg10 = others.reduce((a, x) => a + x.m.avg10, 0) / others.length;
-        if ((m.current >= 5 && m.current >= othersCurAvg * 3 + 3) || (m.avg10 >= 5 && m.avg10 >= othersAvg10 * 3 + 3)) {
+        if ((m.current >= 10 && m.current >= othersCurAvg * 3 + 3) || (m.avg10 >= 6 && m.avg10 >= othersAvg10 * 3 + 3)) {
           cylFindingIdx[idx] = findings.length;
           add(
             "WARN",
@@ -2171,7 +2156,7 @@
     const misHtml = ["cyl1", "cyl2", "cyl3", "cyl4"].map((ck, idx) => {
       const m = e.misfires[ck];
       if (!m) return `<div class="cyl-row"><span>Cil. ${idx + 1}</span><div class="cyl-bar-bg"></div><span>N/A</span></div>`;
-      const cls = m.current >= 15 ? "bad" : (m.current >= 6 ? "warn" : "");
+      const cls = (m.current >= 15 || m.avg10 >= 12) ? "bad" : ((m.current >= 10 || m.avg10 >= 6) ? "warn" : "");
       const pct = Math.min(100, Math.max(4, m.current * 5));
       return `<div class="cyl-row">
         <span>Cil. ${idx + 1}</span>
@@ -2239,7 +2224,7 @@
     }).join(" • ");
     const maxCurMis = Math.max(0, ...["cyl1", "cyl2", "cyl3", "cyl4"].map(k => e.misfires?.[k]?.current || 0));
     const maxAvgMis = Math.max(0, ...["cyl1", "cyl2", "cyl3", "cyl4"].map(k => e.misfires?.[k]?.avg10 || 0));
-    const misCls = (maxCurMis >= 15 || maxAvgMis >= 12) ? "bad" : ((maxCurMis >= 6 || maxAvgMis >= 6) ? "warn" : "ok");
+    const misCls = (maxCurMis >= 15 || maxAvgMis >= 12) ? "bad" : ((maxCurMis >= 10 || maxAvgMis >= 6) ? "warn" : "ok");
 
     const coolCls = s.coolantMax == null ? "" : (s.coolantMax >= 108 ? "bad" : (s.coolantMax >= 103 ? "warn" : "ok"));
     const ltftCls = s.warmLtftAvg == null ? "" : (Math.abs(s.warmLtftAvg) > 12 ? "bad" : (Math.abs(s.warmLtftAvg) > 8 ? "warn" : "ok"));
@@ -2488,8 +2473,7 @@
       assert(trip.debug.tcmRawSamples.movingSnapshots.length >= 2, "tcmRawSamples.movingSnapshots should have >= 2");
       assert(trip.stats.tcmTempMax > 50, "tcmTempMax should be > 50");
       assert((trip.debug.tcmRawSamples.didHexes["210F"] || []).length >= 1, "tcmRawSamples.didHexes[210F] missing");
-      assert((trip.debug.tcmRawSamples.didHexes["2113"] || []).length >= 1, "tcmRawSamples.didHexes[2113] missing");
-      assert(trip.debug.tcmDidProbe.positiveDids.some(d => d.did === "211A"), "tcmDidProbe missing 211A");
+      assert((trip.debug.tcmRawSamples.didHexes["2119"] || []).length >= 1, "tcmRawSamples.didHexes[2119] missing");
       assert(trip.endScan.ecuMemory?.warmupsSinceClear === 42, "ecuMemory.warmupsSinceClear failed");
       assert(trip.endScan.ecuMemory?.distSinceClearKm === 1500, "ecuMemory.distSinceClearKm failed");
       assert((trip.endScan.ecuMemory?.dtcContext?.["002EB2"]?.extHex || "").includes("59 06"), "ecuMemory dtcContext 002EB2 missing 59 06");
@@ -2506,12 +2490,21 @@
       winterFailTrip.stats.coolantMax = 65;
       assert(analyzeTrip(winterFailTrip, []).findings.some(f => f.area === "Răcire"), "Winter 65°C should trigger thermostat warning");
 
-      // Misfire spike + recurring pending assertions (without mutating trip)
+      // Misfire spike + mild cold city regression + recurring pending assertions (without mutating trip)
+      const mildTrip = JSON.parse(JSON.stringify(trip));
+      mildTrip.endScan.engine.misfires = {
+        cyl1: { current: 8, avg10: 2 },
+        cyl2: { current: 4, avg10: 2 },
+        cyl3: { current: 2, avg10: 2 },
+        cyl4: { current: 1, avg10: 3 }
+      };
+      assert(!analyzeTrip(mildTrip, []).findings.some(f => f.title.toLowerCase().includes("misfire")), "Mild 8-count cold drive should not warn");
+
       const spikeTrip = JSON.parse(JSON.stringify(trip));
       spikeTrip.endScan.engine.misfires = {
         cyl1: { current: 0, avg10: 1 },
         cyl2: { current: 0, avg10: 1 },
-        cyl3: { current: 11, avg10: 1 },
+        cyl3: { current: 13, avg10: 1 },
         cyl4: { current: 0, avg10: 1 }
       };
       const spikeRes = analyzeTrip(spikeTrip, []);
